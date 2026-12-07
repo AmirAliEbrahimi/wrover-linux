@@ -1,0 +1,56 @@
+From b49aa6d146d1b777a3cde3064f1cecbe7186a8d2 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Fri, 3 Feb 2023 19:01:31 -0800
+Subject: [PATCH 03/11] bfd: xtensa: clean up elf_xtensa_combine_prop_entries
+ logic
+
+---
+ bfd/elf32-xtensa.c | 29 +++++++----------------------
+ 1 file changed, 7 insertions(+), 22 deletions(-)
+
+diff --git a/bfd/elf32-xtensa.c b/bfd/elf32-xtensa.c
+index b4d1fa3d..51d69c5d 100644
+--- a/bfd/elf32-xtensa.c
++++ b/bfd/elf32-xtensa.c
+@@ -3163,31 +3163,16 @@ elf_xtensa_combine_prop_entries (bfd *output_bfd,
+     }
+   qsort (table, num, sizeof (property_table_entry), property_table_compare);
+ 
+-  for (n = 0; n < num; n++)
++  for (m = -1, n = 0; n < num; n++)
+     {
+-      bool remove_entry = false;
+-
+       if (table[n].size == 0)
+-	remove_entry = true;
+-      else if (n > 0
+-	       && (table[n-1].address + table[n-1].size == table[n].address))
+-	{
+-	  table[n-1].size += table[n].size;
+-	  remove_entry = true;
+-	}
+-
+-      if (remove_entry)
+-	{
+-	  for (m = n; m < num - 1; m++)
+-	    {
+-	      table[m].address = table[m+1].address;
+-	      table[m].size = table[m+1].size;
+-	    }
+-
+-	  n--;
+-	  num--;
+-	}
++	continue;
++      else if (m >= 0 && table[m].address + table[m].size == table[n].address)
++	table[m].size += table[n].size;
++      else if (++m != n)
++	table[m] = table[n];
+     }
++  num = m + 1;
+ 
+   /* Copy the data back to the raw contents.  */
+   offset = 0;
+-- 
+2.43.0
+

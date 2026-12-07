@@ -1,0 +1,76 @@
+From 56c0bbc238e154c215715a023b2e2ee2ff73f185 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Thu, 2 Feb 2023 00:32:51 -0800
+Subject: [PATCH 01/11] bfd: xtensa: extract adding dynamic relocation into
+ function
+
+---
+ bfd/elf32-xtensa.c | 24 ++++++++++++------------
+ 1 file changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/bfd/elf32-xtensa.c b/bfd/elf32-xtensa.c
+index e21b00cd..c177eba2 100644
+--- a/bfd/elf32-xtensa.c
++++ b/bfd/elf32-xtensa.c
+@@ -2476,6 +2476,16 @@ replace_tls_insn (Elf_Internal_Rela *rel,
+   return true;
+ }
+ 
++static void
++elf_xtensa_add_dynreloc (bfd *output_bfd, asection *srel,
++			 const Elf_Internal_Rela *outrel)
++{
++  bfd_byte *loc;
++
++  loc = srel->contents + srel->reloc_count++ * sizeof (Elf32_External_Rela);
++  bfd_elf32_swap_reloca_out (output_bfd, outrel, loc);
++  BFD_ASSERT (sizeof (Elf32_External_Rela) * srel->reloc_count <= srel->size);
++}
+ 
+ #define IS_XTENSA_TLS_RELOC(R_TYPE) \
+   ((R_TYPE) == R_XTENSA_TLSDESC_FN \
+@@ -2782,7 +2792,6 @@ elf_xtensa_relocate_section (bfd *output_bfd,
+ 	      && (dynamic_symbol || bfd_link_pic (info)))
+ 	    {
+ 	      Elf_Internal_Rela outrel;
+-	      bfd_byte *loc;
+ 	      asection *srel;
+ 
+ 	      if (dynamic_symbol && r_type == R_XTENSA_PLT)
+@@ -2853,11 +2862,7 @@ elf_xtensa_relocate_section (bfd *output_bfd,
+ 		    }
+ 		}
+ 
+-	      loc = (srel->contents
+-		     + srel->reloc_count++ * sizeof (Elf32_External_Rela));
+-	      bfd_elf32_swap_reloca_out (output_bfd, &outrel, loc);
+-	      BFD_ASSERT (sizeof (Elf32_External_Rela) * srel->reloc_count
+-			  <= srel->size);
++	      elf_xtensa_add_dynreloc (output_bfd, srel, &outrel);
+ 	    }
+ 	  else if (r_type == R_XTENSA_ASM_EXPAND && dynamic_symbol)
+ 	    {
+@@ -2918,7 +2923,6 @@ elf_xtensa_relocate_section (bfd *output_bfd,
+ 	    else
+ 	      {
+ 		Elf_Internal_Rela outrel;
+-		bfd_byte *loc;
+ 		asection *srel = htab->elf.srelgot;
+ 		int indx;
+ 
+@@ -2951,11 +2955,7 @@ elf_xtensa_relocate_section (bfd *output_bfd,
+ 		unresolved_reloc = false;
+ 
+ 		BFD_ASSERT (srel);
+-		loc = (srel->contents
+-		       + srel->reloc_count++ * sizeof (Elf32_External_Rela));
+-		bfd_elf32_swap_reloca_out (output_bfd, &outrel, loc);
+-		BFD_ASSERT (sizeof (Elf32_External_Rela) * srel->reloc_count
+-			    <= srel->size);
++		elf_xtensa_add_dynreloc (output_bfd, srel, &outrel);
+ 	      }
+ 	  }
+ 	  break;
+-- 
+2.43.0
+

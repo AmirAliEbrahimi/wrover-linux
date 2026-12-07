@@ -1,0 +1,375 @@
+From 32b2a82d04b66dc74de0d68f47828b8129ad31d4 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Wed, 15 May 2024 01:25:02 -0700
+Subject: [PATCH 11/11] ld: add separate funcdesc FDPIC-shared test
+
+---
+ .../ld-xtensa/fdpic-funcdesc-m1-dyn.s         | 65 +++++++++++++++++++
+ ld/testsuite/ld-xtensa/fdpic-funcdesc-m1.s    | 58 +++++++++++++++++
+ ld/testsuite/ld-xtensa/fdpic-funcdesc-m2.s    | 13 ++++
+ ld/testsuite/ld-xtensa/fdpic-funcdesc-pde.d   | 29 +++++++++
+ ld/testsuite/ld-xtensa/fdpic-funcdesc-pie.d   | 29 +++++++++
+ .../ld-xtensa/fdpic-funcdesc-shared.d         | 27 ++++++++
+ .../ld-xtensa/fdpic-funcdesc-static-pde.d     | 24 +++++++
+ .../ld-xtensa/fdpic-funcdesc-static-pie.d     | 24 +++++++
+ ld/testsuite/ld-xtensa/xtensa-fdpic.exp       |  5 ++
+ 9 files changed, 274 insertions(+)
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-m1-dyn.s
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-m1.s
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-m2.s
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-pde.d
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-pie.d
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-shared.d
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pde.d
+ create mode 100644 ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pie.d
+
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-m1-dyn.s b/ld/testsuite/ld-xtensa/fdpic-funcdesc-m1-dyn.s
+new file mode 100644
+index 00000000..e8df449c
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-m1-dyn.s
+@@ -0,0 +1,65 @@
++	.globl		m1g
++	.type		m1g,@function
++	.globl		m1gdyn
++	.type		m1gdyn,@function
++	.globl		m2g
++	.type		m2g,@function
++	.globl		m1gp
++	.protected	m1gp
++	.type		m1gp,@function
++	.globl		m1gpdyn
++	.protected	m1gpdyn
++	.type		m1gpdyn,@function
++	.hidden		m1h
++	.type		m1h,@function
++	.local		m1l
++	.type		m1l,@function
++	.weak		m0w
++	.type		m0w,@function
++	.weak		m0wp
++	.protected	m0wp
++	.type		m0wp,@function
++	.weak		m0wh
++	.hidden		m0wh
++	.type		m0wh,@function
++
++	.data
++	.align	256
++	.word		0x12345678
++	.word		m1g@funcdesc
++	.word		m1gdyn@funcdesc
++	.word		m2g@funcdesc
++	.word		m1gp@funcdesc
++	.word		m1gpdyn@funcdesc
++	#.word		m2gp@funcdesc # impossible reference
++	.word		m1h@funcdesc
++	#.word		m2h@funcdesc # impossible reference
++	.word		m1l@funcdesc
++	#.word		m2l@funcdesc # impossible reference
++	.word		m0w@funcdesc
++	.word		m0wp@funcdesc
++	.word		m0wh@funcdesc
++
++	.text
++	.globl		_start
++_start:
++	nop
++
++	.align	256
++m1g:
++	ret
++	.align	16
++m1gdyn:
++	ret
++	.align	16
++m1gp:
++	ret
++	.align	16
++m1gpdyn:
++	ret
++	.align	16
++m1h:
++	ret
++	.align	16
++m1l:
++	ret
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-m1.s b/ld/testsuite/ld-xtensa/fdpic-funcdesc-m1.s
+new file mode 100644
+index 00000000..c4e61fda
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-m1.s
+@@ -0,0 +1,58 @@
++	.globl		m1g
++	.type		m1g,@function
++	.globl		m2g
++	.type		m2g,@function
++	.globl		m1gp
++	.protected	m1gp
++	.type		m1gp,@function
++	.hidden		m1h
++	.type		m1h,@function
++	.local		m1l
++	.type		m1l,@function
++	.weak		m0w
++	.type		m0w,@function
++	.weak		m0wp
++	.protected	m0wp
++	.type		m0wp,@function
++	.weak		m0wh
++	.hidden		m0wh
++	.type		m0wh,@function
++
++	.data
++	.align	256
++	.word		0x12345678
++	.word		m1g@funcdesc
++	.word		m2g@funcdesc
++	.word		m1gp@funcdesc
++	#.word		m2gp@funcdesc # impossible reference
++	.word		m1h@funcdesc
++	#.word		m2h@funcdesc # impossible reference
++	.word		m1l@funcdesc
++	#.word		m2l@funcdesc # impossible reference
++	.word		m0w@funcdesc
++	.word		m0wp@funcdesc
++	.word		m0wh@funcdesc
++
++	.text
++	.globl		_start
++_start:
++	nop
++
++	.align	256
++m1g:
++	ret
++	.align	16
++m1gdyn:
++	ret
++	.align	16
++m1gp:
++	ret
++	.align	16
++m1gpdyn:
++	ret
++	.align	16
++m1h:
++	ret
++	.align	16
++m1l:
++	ret
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-m2.s b/ld/testsuite/ld-xtensa/fdpic-funcdesc-m2.s
+new file mode 100644
+index 00000000..2eaae0e3
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-m2.s
+@@ -0,0 +1,13 @@
++	.globl		m2g
++	.type		m2g,@function
++	.globl		m2gp
++	.protected	m2gp
++	.type		m2gp,@function
++
++	.text
++	.align	4
++m2g:
++	ret
++	.align	4
++m2gp:
++	ret
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-pde.d b/ld/testsuite/ld-xtensa/fdpic-funcdesc-pde.d
+new file mode 100644
+index 00000000..0d948de6
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-pde.d
+@@ -0,0 +1,29 @@
++#source: fdpic-funcdesc-m1-dyn.s
++#as:
++#ld: --export-dynamic-symbol=*dyn -e0 tmpdir/fdpic-gotfuncdesc-m2.so
++#objdump: -dRs -j.data -j.got -j.text
++#...
++Contents of section \.got:
++#       Reserved ldso entries      m1gp
++ 401518 00000000 00000000 00000000 00400420  .*
++#       funcdesc m1g funcdesc      m1h func
++ ...... 00401518 00400400 00401518 00400440  .*
++#       desc     m1l funcdesc
++ ...... 00401518 00400450 00401518           .*
++#...
++Contents of section \.data:
++#                m1g      m1gdyn   m2g
++ 401600 12345678 0040152c 00000000 00000000  .*
++#       m1gp     m1gpdyn  m1h      m1l
++ ...... 00401524 00000000 00401534 0040153c  .*
++#       m0w      m0wp     m0wh
++ ...... 00000000 00000000 00000000           .*
++#...
++\s+401608:\s+R_XTENSA_FUNCDESC\s+m1gdyn
++#...
++\s+40160c:\s+R_XTENSA_FUNCDESC\s+m2g
++#...
++\s+401614:\s+R_XTENSA_FUNCDESC\s+m1gpdyn
++#...
++\s+401620:\s+R_XTENSA_FUNCDESC\s+m0w
++#...
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-pie.d b/ld/testsuite/ld-xtensa/fdpic-funcdesc-pie.d
+new file mode 100644
+index 00000000..25621d5a
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-pie.d
+@@ -0,0 +1,29 @@
++#source: fdpic-funcdesc-m1-dyn.s
++#as:
++#ld: -pie --export-dynamic-symbol=*dyn -e0 tmpdir/fdpic-gotfuncdesc-m2.so
++#objdump: -dRs -j.data -j.got -j.text
++#...
++Contents of section \.got:
++#     Reserved ldso entries      m1gp
++ 15f0 00000000 00000000 00000000 00000520  .*
++#     funcdesc m1g funcdesc      m1h func
++ .... 000015f0 00000500 000015f0 00000540  .*
++#     desc     m1l funcdesc
++ .... 000015f0 00000550 000015f0           .*
++#...
++Contents of section \.data:
++#              m1g      m1gdyn   m2g
++ 1700 12345678 00001604 00000000 00000000  .*
++#     m1gp     m1gpdyn  m1h      m1l
++ .... 000015fc 00000000 0000160c 00001614  .*
++#     m0w      m0wp     m0wh
++ .... 00000000 00000000 00000000           .*
++#...
++\s+1708:\s+R_XTENSA_FUNCDESC\s+m1gdyn
++#...
++\s+170c:\s+R_XTENSA_FUNCDESC\s+m2g
++#...
++\s+1714:\s+R_XTENSA_FUNCDESC\s+m1gpdyn
++#...
++\s+1720:\s+R_XTENSA_FUNCDESC\s+m0w
++#...
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-shared.d b/ld/testsuite/ld-xtensa/fdpic-funcdesc-shared.d
+new file mode 100644
+index 00000000..63027dd8
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-shared.d
+@@ -0,0 +1,27 @@
++#source: fdpic-funcdesc-m1.s
++#as:
++#ld: -shared
++#objdump: -dRs -j.data -j.got -j.text
++#...
++Contents of section \.got:
++#     Reserved ldso entries      m1h
++ 14d8 00000000 00000000 00000000 00000440  .*
++#     funcdesc m1l funcdesc
++ .... 000014d8 00000450 000014d8           .*
++#...
++Contents of section \.data:
++#              m1g      m2g      m1gp
++ 1500 12345678 00000000 00000000 00000000  .*
++#     m1h      m1l      m0w      m0wp
++ .... 000014e4 000014ec 00000000 00000000  .*
++#     m0wh
++ .... 00000000                             .*
++#...
++\s+1504:\s+R_XTENSA_FUNCDESC\s+m1g
++#...
++\s+1508:\s+R_XTENSA_FUNCDESC\s+m2g
++#...
++\s+150c:\s+R_XTENSA_FUNCDESC\s+m1gp
++#...
++\s+1518:\s+R_XTENSA_FUNCDESC\s+m0w
++#...
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pde.d b/ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pde.d
+new file mode 100644
+index 00000000..5916a9ba
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pde.d
+@@ -0,0 +1,24 @@
++#source: fdpic-funcdesc-m1.s
++#source: fdpic-funcdesc-m2.s
++#as:
++#ld: -static
++#objdump: -ds -j.data -j.got -j.text
++#...
++Contents of section \.got:
++#       Reserved ldso entries      m1gp
++ 40129c 00000000 00000000 00000000 00400220  .*
++#       funcdesc m2g funcdesc      m1g func
++ ...... 0040129c 00400254 0040129c 00400200  .*
++#       desc     m1h funcdesc      m1l
++ ...... 0040129c 00400240 0040129c 00400250  .*
++#       funcdesc
++ ...... 0040129c                             .*
++#...
++Contents of section \.data:
++#                m1g      m2g      m1gp
++ 401300 12345678 004012b8 004012b0 004012a8  .*
++#       m1h      m1l      m0w      m0wp
++ ...... 004012c0 004012c8 00000000 00000000  .*
++#       m0wh
++ ...... 00000000                             .*
++#...
+diff --git a/ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pie.d b/ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pie.d
+new file mode 100644
+index 00000000..50dd1d5b
+--- /dev/null
++++ b/ld/testsuite/ld-xtensa/fdpic-funcdesc-static-pie.d
+@@ -0,0 +1,24 @@
++#source: fdpic-funcdesc-m1.s
++#source: fdpic-funcdesc-m2.s
++#as:
++#ld: -pie -static --no-dynamic-linker
++#objdump: -dRs -j.data -j.got -j.text
++#...
++Contents of section \.got:
++#     Reserved ldso entries      m1gp
++ 13f0 00000000 00000000 00000000 00000320  .*
++#     funcdesc m2g funcdesc      m1g func
++ .... 000013f0 00000354 000013f0 00000300  .*
++#     desc     m1h funcdesc      m1l
++ .... 000013f0 00000340 000013f0 00000350  .*
++#     funcdesc
++ .... 000013f0                             .*
++#...
++Contents of section \.data:
++#              m1g      m2g      m1gp
++ 1500 12345678 0000140c 00001404 000013fc  .*
++#     m1h      m1l      m0w      m0wp
++ .... 00001414 0000141c 00000000 00000000  .*
++#     m0wh
++ .... 00000000                             .*
++#...
+diff --git a/ld/testsuite/ld-xtensa/xtensa-fdpic.exp b/ld/testsuite/ld-xtensa/xtensa-fdpic.exp
+index 6ebfec04..dbdd07d1 100644
+--- a/ld/testsuite/ld-xtensa/xtensa-fdpic.exp
++++ b/ld/testsuite/ld-xtensa/xtensa-fdpic.exp
+@@ -23,6 +23,8 @@ if { !([istarget "xtensa*-*-*fdpic"]) } {
+     return
+ }
+ 
++run_dump_test "fdpic-funcdesc-static-pde"
++run_dump_test "fdpic-funcdesc-static-pie"
+ run_dump_test "fdpic-gotfuncdesc-static-pde"
+ run_dump_test "fdpic-gotfuncdesc-static-pie"
+ run_dump_test "fdpic-gotofffuncdesc-static-pde"
+@@ -31,6 +33,7 @@ run_dump_test "fdpic-static"
+ run_dump_test "fdpic-tls-exec-static"
+ 
+ if {[check_shared_lib_support]} {
++	run_dump_test "fdpic-funcdesc-shared"
+ 	run_dump_test "fdpic-gotfuncdesc-shared"
+ 	run_dump_test "fdpic-gotofffuncdesc-shared"
+ 	run_dump_test "fdpic-shared"
+@@ -41,6 +44,8 @@ if {[check_shared_lib_support]} {
+ if {[check_shared_lib_support]
+     && [ld_assemble $as $srcdir/$subdir/fdpic-gotfuncdesc-m2.s tmpdir/fdpic-gotfuncdesc-m2.o]
+     && [ld_link $ld tmpdir/fdpic-gotfuncdesc-m2.so "-shared tmpdir/fdpic-gotfuncdesc-m2.o"] } {
++      run_dump_test "fdpic-funcdesc-pde"
++      run_dump_test "fdpic-funcdesc-pie"
+       run_dump_test "fdpic-gotfuncdesc-pde"
+       run_dump_test "fdpic-gotfuncdesc-pie"
+       run_dump_test "fdpic-gotofffuncdesc-pde"
+-- 
+2.43.0
+

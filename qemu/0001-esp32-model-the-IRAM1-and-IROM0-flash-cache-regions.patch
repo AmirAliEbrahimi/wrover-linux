@@ -1,0 +1,217 @@
+From: wrover-linux
+Subject: [PATCH] esp32: model the IRAM1 and IROM0 flash cache regions
+
+The ESP32 can map external flash into four cache regions: DROM0 at
+0x3f400000, IRAM0 at 0x40000000, IRAM1 at 0x40400000 and IROM0 at
+0x40800000 (flash MMU entries 0-63, 64-127, 128-191, 192-255). Only DROM0
+and IRAM0 were modelled (see the TODO in esp32_dport.h), so code mapped at
+0x40400000 and up, like the XIP Linux kernel for the ESP32 (linked at
+0x40440000), raised a PIF address error.
+
+Add the two regions, their MMU table slots, their CACHE_CTRL1 mask bits and
+cache flush handling, the same way IRAM0 works.
+
+---
+diff --git a/hw/misc/esp32_dport.c b/hw/misc/esp32_dport.c
+index 1bb2435..52ff36d 100644
+--- a/hw/misc/esp32_dport.c
++++ b/hw/misc/esp32_dport.c
+@@ -34,10 +34,18 @@
+ #define PRO_DROM0_MMU_LAST      (PRO_DROM0_MMU_FIRST + MMU_RANGE_LAST)
+ #define PRO_IRAM0_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_PRO - DR_REG_DPORT_BASE + MMU_RANGE_SIZE)
+ #define PRO_IRAM0_MMU_LAST      (PRO_IRAM0_MMU_FIRST + MMU_RANGE_LAST)
++#define PRO_IRAM1_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_PRO - DR_REG_DPORT_BASE + 2 * MMU_RANGE_SIZE)
++#define PRO_IRAM1_MMU_LAST      (PRO_IRAM1_MMU_FIRST + MMU_RANGE_LAST)
++#define PRO_IROM0_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_PRO - DR_REG_DPORT_BASE + 3 * MMU_RANGE_SIZE)
++#define PRO_IROM0_MMU_LAST      (PRO_IROM0_MMU_FIRST + MMU_RANGE_LAST)
+ #define APP_DROM0_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_APP - DR_REG_DPORT_BASE)
+ #define APP_DROM0_MMU_LAST      (APP_DROM0_MMU_FIRST + MMU_RANGE_LAST)
+ #define APP_IRAM0_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_APP - DR_REG_DPORT_BASE + MMU_RANGE_SIZE)
+ #define APP_IRAM0_MMU_LAST      (APP_IRAM0_MMU_FIRST + MMU_RANGE_LAST)
++#define APP_IRAM1_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_APP - DR_REG_DPORT_BASE + 2 * MMU_RANGE_SIZE)
++#define APP_IRAM1_MMU_LAST      (APP_IRAM1_MMU_FIRST + MMU_RANGE_LAST)
++#define APP_IROM0_MMU_FIRST     (DR_REG_FLASH_MMU_TABLE_APP - DR_REG_DPORT_BASE + 3 * MMU_RANGE_SIZE)
++#define APP_IROM0_MMU_LAST      (APP_IROM0_MMU_FIRST + MMU_RANGE_LAST)
+ #define MMU_ENTRY_MASK          0x1ff
+ 
+ static void esp32_cache_state_update(Esp32CacheState* cs);
+@@ -57,6 +65,8 @@ static inline void set_mmu_entry(Esp32CacheRegionState* crs, hwaddr base, hwaddr
+     }
+ }
+ 
++static void esp32_cache_flush(Esp32CacheState *cs);
++
+ static uint64_t esp32_dport_read(void *opaque, hwaddr addr, unsigned int size)
+ {
+     Esp32DportState *s = ESP32_DPORT(opaque);
+@@ -113,12 +123,24 @@ static uint64_t esp32_dport_read(void *opaque, hwaddr addr, unsigned int size)
+     case PRO_IRAM0_MMU_FIRST ... PRO_IRAM0_MMU_LAST:
+         r = get_mmu_entry(&s->cache_state[0].iram0, PRO_IRAM0_MMU_FIRST, addr);
+         break;
++    case PRO_IRAM1_MMU_FIRST ... PRO_IRAM1_MMU_LAST:
++        r = get_mmu_entry(&s->cache_state[0].iram1, PRO_IRAM1_MMU_FIRST, addr);
++        break;
++    case PRO_IROM0_MMU_FIRST ... PRO_IROM0_MMU_LAST:
++        r = get_mmu_entry(&s->cache_state[0].irom0, PRO_IROM0_MMU_FIRST, addr);
++        break;
+     case APP_DROM0_MMU_FIRST ... APP_DROM0_MMU_LAST:
+         r = get_mmu_entry(&s->cache_state[1].drom0, APP_DROM0_MMU_FIRST, addr);
+         break;
+     case APP_IRAM0_MMU_FIRST ... APP_IRAM0_MMU_LAST:
+         r = get_mmu_entry(&s->cache_state[1].iram0, APP_IRAM0_MMU_FIRST, addr);
+         break;
++    case APP_IRAM1_MMU_FIRST ... APP_IRAM1_MMU_LAST:
++        r = get_mmu_entry(&s->cache_state[1].iram1, APP_IRAM1_MMU_FIRST, addr);
++        break;
++    case APP_IROM0_MMU_FIRST ... APP_IROM0_MMU_LAST:
++        r = get_mmu_entry(&s->cache_state[1].irom0, APP_IROM0_MMU_FIRST, addr);
++        break;
+     case A_DPORT_SLAVE_SPI_CONFIG:
+         r = s->slave_spi_config_reg;
+         break;
+@@ -160,10 +182,7 @@ static void esp32_dport_write(void *opaque, hwaddr addr,
+         if (FIELD_EX32(value, DPORT_PRO_CACHE_CTRL, CACHE_FLUSH_ENA)) {
+             value |= R_DPORT_PRO_CACHE_CTRL_CACHE_FLUSH_DONE_MASK;
+             value &= ~R_DPORT_PRO_CACHE_CTRL_CACHE_FLUSH_ENA_MASK;
+-            esp32_cache_invalidate_all_entries(&s->cache_state[0].drom0);
+-            esp32_cache_data_sync(&s->cache_state[0].drom0);
+-            esp32_cache_invalidate_all_entries(&s->cache_state[0].iram0);
+-            esp32_cache_data_sync(&s->cache_state[0].iram0);
++            esp32_cache_flush(&s->cache_state[0]);
+         }
+         old_val = s->cache_state[0].cache_ctrl_reg;
+         s->cache_state[0].cache_ctrl_reg = value;
+@@ -182,10 +201,7 @@ static void esp32_dport_write(void *opaque, hwaddr addr,
+         if (FIELD_EX32(value, DPORT_APP_CACHE_CTRL, CACHE_FLUSH_ENA)) {
+             value |= R_DPORT_APP_CACHE_CTRL_CACHE_FLUSH_DONE_MASK;
+             value &= ~R_DPORT_APP_CACHE_CTRL_CACHE_FLUSH_ENA_MASK;
+-            esp32_cache_invalidate_all_entries(&s->cache_state[1].drom0);
+-            esp32_cache_data_sync(&s->cache_state[1].drom0);
+-            esp32_cache_invalidate_all_entries(&s->cache_state[1].iram0);
+-            esp32_cache_data_sync(&s->cache_state[1].iram0);
++            esp32_cache_flush(&s->cache_state[1]);
+         }
+         old_val = s->cache_state[1].cache_ctrl_reg;
+         s->cache_state[1].cache_ctrl_reg = value;
+@@ -215,12 +231,24 @@ static void esp32_dport_write(void *opaque, hwaddr addr,
+     case PRO_IRAM0_MMU_FIRST ... PRO_IRAM0_MMU_LAST:
+         set_mmu_entry(&s->cache_state[0].iram0, PRO_IRAM0_MMU_FIRST, addr, value);
+         break;
++    case PRO_IRAM1_MMU_FIRST ... PRO_IRAM1_MMU_LAST:
++        set_mmu_entry(&s->cache_state[0].iram1, PRO_IRAM1_MMU_FIRST, addr, value);
++        break;
++    case PRO_IROM0_MMU_FIRST ... PRO_IROM0_MMU_LAST:
++        set_mmu_entry(&s->cache_state[0].irom0, PRO_IROM0_MMU_FIRST, addr, value);
++        break;
+     case APP_DROM0_MMU_FIRST ... APP_DROM0_MMU_LAST:
+         set_mmu_entry(&s->cache_state[1].drom0, APP_DROM0_MMU_FIRST, addr, value);
+         break;
+     case APP_IRAM0_MMU_FIRST ... APP_IRAM0_MMU_LAST:
+         set_mmu_entry(&s->cache_state[1].iram0, APP_IRAM0_MMU_FIRST, addr, value);
+         break;
++    case APP_IRAM1_MMU_FIRST ... APP_IRAM1_MMU_LAST:
++        set_mmu_entry(&s->cache_state[1].iram1, APP_IRAM1_MMU_FIRST, addr, value);
++        break;
++    case APP_IROM0_MMU_FIRST ... APP_IROM0_MMU_LAST:
++        set_mmu_entry(&s->cache_state[1].irom0, APP_IROM0_MMU_FIRST, addr, value);
++        break;
+     case A_DPORT_SLAVE_SPI_CONFIG:
+         s->slave_spi_config_reg = value;
+         qemu_set_irq(s->flash_enc_en_gpio, FIELD_EX32(value, DPORT_SLAVE_SPI_CONFIG, SLAVE_SPI_ENCRYPT_ENABLE));
+@@ -294,6 +322,20 @@ static void esp32_cache_state_update(Esp32CacheState* cs)
+     }
+     memory_region_set_enabled(&cs->iram0.mem, iram0_enabled);
+ 
++    bool iram1_enabled = cache_enabled &&
++        FIELD_EX32(cs->cache_ctrl1_reg, DPORT_PRO_CACHE_CTRL1, MASK_IRAM1) == 0;
++    if (!cs->iram1.mem.enabled && iram1_enabled) {
++        esp32_cache_data_sync(&cs->iram1);
++    }
++    memory_region_set_enabled(&cs->iram1.mem, iram1_enabled);
++
++    bool irom0_enabled = cache_enabled &&
++        FIELD_EX32(cs->cache_ctrl1_reg, DPORT_PRO_CACHE_CTRL1, MASK_IROM0) == 0;
++    if (!cs->irom0.mem.enabled && irom0_enabled) {
++        esp32_cache_data_sync(&cs->irom0);
++    }
++    memory_region_set_enabled(&cs->irom0.mem, irom0_enabled);
++
+     if (cs->dport->has_psram) {
+         bool dram1_enabled = cache_enabled &&
+             FIELD_EX32(cs->cache_ctrl1_reg, DPORT_PRO_CACHE_CTRL1, MASK_DRAM1) == 0;
+@@ -313,6 +355,18 @@ static void esp32_cache_reset(Esp32CacheState *cs)
+ {
+     esp32_cache_region_reset(&cs->drom0);
+     esp32_cache_region_reset(&cs->iram0);
++    esp32_cache_region_reset(&cs->iram1);
++    esp32_cache_region_reset(&cs->irom0);
++}
++
++static void esp32_cache_flush(Esp32CacheState *cs)
++{
++    Esp32CacheRegionState *flash_regions[] = { &cs->drom0, &cs->iram0, &cs->iram1, &cs->irom0 };
++
++    for (int i = 0; i < ARRAY_SIZE(flash_regions); ++i) {
++        esp32_cache_invalidate_all_entries(flash_regions[i]);
++        esp32_cache_data_sync(flash_regions[i]);
++    }
+ }
+ 
+ static uint64_t esp32_cache_ill_read(void *opaque, hwaddr addr, unsigned int size)
+@@ -347,6 +401,10 @@ void esp32_dport_clear_ill_trap_state(Esp32DportState* s)
+     s->cache_state[1].drom0.illegal_access_status = false;
+     s->cache_state[0].iram0.illegal_access_status = false;
+     s->cache_state[1].iram0.illegal_access_status = false;
++    s->cache_state[0].iram1.illegal_access_status = false;
++    s->cache_state[1].iram1.illegal_access_status = false;
++    s->cache_state[0].irom0.illegal_access_status = false;
++    s->cache_state[1].irom0.illegal_access_status = false;
+     s->cache_state[0].dram1.illegal_access_status = false;
+     s->cache_state[1].dram1.illegal_access_status = false;
+     qemu_irq_lower(s->cache_ill_irq);
+@@ -433,6 +491,10 @@ static void esp32_dport_init(Object *obj)
+                                 0x3F400000, 0xbaadbaad);
+         esp32_cache_init_region(s, cs, &cs->iram0, ESP32_ICACHE_FLASH, "iram0",
+                                 0x40000000, 0x00000000);
++        esp32_cache_init_region(s, cs, &cs->iram1, ESP32_ICACHE_FLASH, "iram1",
++                                0x40400000, 0x00000000);
++        esp32_cache_init_region(s, cs, &cs->irom0, ESP32_ICACHE_FLASH, "irom0",
++                                0x40800000, 0x00000000);
+         esp32_cache_init_region(s, cs, &cs->dram1, ESP32_DCACHE_PSRAM, "dram1",
+                                     0x3F800000, 0xbaadbaad);
+     }
+diff --git a/hw/xtensa/esp32.c b/hw/xtensa/esp32.c
+index e000470..f0340d4 100644
+--- a/hw/xtensa/esp32.c
++++ b/hw/xtensa/esp32.c
+@@ -359,6 +359,12 @@ static void esp32_soc_realize(DeviceState *dev, Error **errp)
+             Esp32CacheRegionState *iram0 = &s->dport.cache_state[i].iram0;
+             memory_region_add_subregion_overlap(&s->cpu_specific_mem[i], iram0->base, &iram0->illegal_access_trap_mem, -2);
+             memory_region_add_subregion_overlap(&s->cpu_specific_mem[i], iram0->base, &iram0->mem, -1);
++            Esp32CacheRegionState *iram1 = &s->dport.cache_state[i].iram1;
++            memory_region_add_subregion_overlap(&s->cpu_specific_mem[i], iram1->base, &iram1->illegal_access_trap_mem, -2);
++            memory_region_add_subregion_overlap(&s->cpu_specific_mem[i], iram1->base, &iram1->mem, -1);
++            Esp32CacheRegionState *irom0 = &s->dport.cache_state[i].irom0;
++            memory_region_add_subregion_overlap(&s->cpu_specific_mem[i], irom0->base, &irom0->illegal_access_trap_mem, -2);
++            memory_region_add_subregion_overlap(&s->cpu_specific_mem[i], irom0->base, &irom0->mem, -1);
+         }
+         init_cache_err = true;
+     }
+diff --git a/include/hw/misc/esp32_dport.h b/include/hw/misc/esp32_dport.h
+index 3dfc0ab..18737a6 100644
+--- a/include/hw/misc/esp32_dport.h
++++ b/include/hw/misc/esp32_dport.h
+@@ -43,10 +43,9 @@ typedef struct Esp32CacheState {
+ 
+     uint32_t cache_ctrl_reg;
+     uint32_t cache_ctrl1_reg;
+-    /* Using only the first 4MB range.
+-     * TODO: add memory regions for other ports: iram1, irom0
+-     */
+-    Esp32CacheRegionState iram0;
++    Esp32CacheRegionState iram0;  /* 0x40000000, MMU entries 64..127 */
++    Esp32CacheRegionState iram1;  /* 0x40400000, MMU entries 128..191 */
++    Esp32CacheRegionState irom0;  /* 0x40800000, MMU entries 192..255 */
+     Esp32CacheRegionState drom0;
+     Esp32CacheRegionState dram1;  /* PSRAM */
+ } Esp32CacheState;

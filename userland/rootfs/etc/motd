@@ -1,0 +1,11 @@
+
+       .-------------.
+     --| ESP32       |--    wrover-linux
+     --|  WROVER-E   |--    Linux @KVER@ (mainline + patches), Xtensa LX6, no MMU
+     --|             |--    4 MB PSRAM for RAM, 8 MB flash
+     --'-------------'--    kernel and programs run in place from flash
+                            built @DATE@
+
+ Root (ROMfs) and /etc are read-only. /tmp is in RAM, and there are only ~3 MB of it.
+ 'busybox' lists the commands. 'free' and 'cat /proc/meminfo' show the RAM.
+

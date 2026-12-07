@@ -1,0 +1,8 @@
+/build/
+/out/
+/src/
+/loader/sdkconfig
+/loader/build/
+/.venv/
+/userland/wtest/wtest
+/userland/wtest/wtest.stripped

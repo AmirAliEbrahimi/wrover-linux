@@ -1,0 +1,488 @@
+From f3966b8ebfa16b42be5833bf57082d92224d6f0d Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Wed, 4 Jan 2023 15:33:56 -0800
+Subject: [PATCH 05/11] bfd: xtensa: add FDPIC relocations and BFD support
+
+---
+ bfd/bfd-in2.h        |  30 ++++++++
+ bfd/config.bfd       |   2 +-
+ bfd/configure        |   2 +
+ bfd/configure.ac     |   2 +
+ bfd/elf32-xtensa.c   | 159 +++++++++++++++++++++++++++++++++++++++++++
+ bfd/libbfd.h         |  15 ++++
+ bfd/reloc.c          |  45 ++++++++++++
+ bfd/targets.c        |   4 ++
+ include/elf/xtensa.h |  16 +++++
+ 9 files changed, 274 insertions(+), 1 deletion(-)
+
+diff --git a/bfd/bfd-in2.h b/bfd/bfd-in2.h
+index 1b82b6bc..a14ff01b 100644
+--- a/bfd/bfd-in2.h
++++ b/bfd/bfd-in2.h
+@@ -6223,6 +6223,29 @@ enum bfd_reloc_code_real
+      relocation.  */
+   BFD_RELOC_XTENSA_PLT,
+ 
++  /* Xtensa relocation used in ELF object files for symbols that may require
++     GOT entries.  Otherwise, this is just a generic 32-bit relocation.  */
++  BFD_RELOC_XTENSA_GOT,
++
++  /* Xtensa relocation for offset relative to _GLOBAL_OFFSET_TABLE_.  */
++  BFD_RELOC_XTENSA_GOTOFF,
++
++  /* TBD  */
++  BFD_RELOC_XTENSA_GOTFUNCDESC,
++
++  /* TBD  */
++  BFD_RELOC_XTENSA_GOTOFFFUNCDESC,
++
++  /* TBD  */
++  BFD_RELOC_XTENSA_FUNCDESC,
++
++  /* TBD  */
++  BFD_RELOC_XTENSA_FUNCDESC_VALUE,
++
++  /* Xtensa section-relative offset and GOT entry for a section base.  */
++  BFD_RELOC_XTENSA_SECREL,
++  BFD_RELOC_XTENSA_GOTSECBASE,
++
+   /* Xtensa relocations for backward compatibility.  These have been
+      replaced by BFD_RELOC_XTENSA_PDIFF and BFD_RELOC_XTENSA_NDIFF.
+      Xtensa relocations to mark the difference of two local symbols.
+@@ -6293,11 +6316,18 @@ enum bfd_reloc_code_real
+   /* Xtensa TLS relocations.  */
+   BFD_RELOC_XTENSA_TLSDESC_FN,
+   BFD_RELOC_XTENSA_TLSDESC_ARG,
++  BFD_RELOC_XTENSA_GOTTLSDESC,
++  BFD_RELOC_XTENSA_TLSDESC,
+   BFD_RELOC_XTENSA_TLS_DTPOFF,
+   BFD_RELOC_XTENSA_TLS_TPOFF,
++  BFD_RELOC_XTENSA_TLS_GOTTPOFF,
++  BFD_RELOC_XTENSA_TLS_FUNCDESC,
++  BFD_RELOC_XTENSA_TLS_GOT,
+   BFD_RELOC_XTENSA_TLS_FUNC,
+   BFD_RELOC_XTENSA_TLS_ARG,
+   BFD_RELOC_XTENSA_TLS_CALL,
++  BFD_RELOC_XTENSA_TLS_TPOFF_PTR,
++  BFD_RELOC_XTENSA_TLS_TPOFF_LOAD,
+ 
+   /* Xtensa relocations to mark the difference of two local symbols.
+      These are only needed to support linker relaxation and can be
+diff --git a/bfd/config.bfd b/bfd/config.bfd
+index 0d790117..5c5e1d5d 100644
+--- a/bfd/config.bfd
++++ b/bfd/config.bfd
+@@ -1455,7 +1455,7 @@ case "${targ}" in
+ 
+   xtensa*-*-*)
+     targ_defvec=xtensa_elf32_le_vec
+-    targ_selvecs=xtensa_elf32_be_vec
++    targ_selvecs="xtensa_elf32_fdpic_le_vec xtensa_elf32_be_vec xtensa_elf32_fdpic_be_vec"
+     ;;
+ 
+   z80-*-coff)
+diff --git a/bfd/configure b/bfd/configure
+index 9affe2aa..147f61cf 100755
+--- a/bfd/configure
++++ b/bfd/configure
+@@ -16085,6 +16085,8 @@ do
+     xstormy16_elf32_vec)	 tb="$tb elf32-xstormy16.lo elf32.lo $elf" ;;
+     xtensa_elf32_be_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
+     xtensa_elf32_le_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
++    xtensa_elf32_fdpic_be_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
++    xtensa_elf32_fdpic_le_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
+     z80_coff_vec)		 tb="$tb coff-z80.lo reloc16.lo $coffgen" ;;
+     z80_elf32_vec)		 tb="$tb elf32-z80.lo elf32.lo $elf" ;;
+     z8k_coff_vec)		 tb="$tb coff-z8k.lo reloc16.lo $coff" ;;
+diff --git a/bfd/configure.ac b/bfd/configure.ac
+index 90fad541..4a53fa69 100644
+--- a/bfd/configure.ac
++++ b/bfd/configure.ac
+@@ -671,6 +671,8 @@ do
+     xstormy16_elf32_vec)	 tb="$tb elf32-xstormy16.lo elf32.lo $elf" ;;
+     xtensa_elf32_be_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
+     xtensa_elf32_le_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
++    xtensa_elf32_fdpic_be_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
++    xtensa_elf32_fdpic_le_vec)	 tb="$tb xtensa-dynconfig.lo xtensa-isa.lo xtensa-modules.lo elf32-xtensa.lo elf32.lo $elf" ;;
+     z80_coff_vec)		 tb="$tb coff-z80.lo reloc16.lo $coffgen" ;;
+     z80_elf32_vec)		 tb="$tb elf32-z80.lo elf32.lo $elf" ;;
+     z8k_coff_vec)		 tb="$tb coff-z8k.lo reloc16.lo $coff" ;;
+diff --git a/bfd/elf32-xtensa.c b/bfd/elf32-xtensa.c
+index a913b0f9..55b49cf5 100644
+--- a/bfd/elf32-xtensa.c
++++ b/bfd/elf32-xtensa.c
+@@ -347,6 +347,56 @@ static reloc_howto_type elf_howto_table[] =
+ 	 bfd_elf_xtensa_reloc, "R_XTENSA_NDIFF16", false, 0, 0xffff, false),
+   HOWTO (R_XTENSA_NDIFF32, 0, 4, 32, false, 0, complain_overflow_bitfield,
+ 	 bfd_elf_xtensa_reloc, "R_XTENSA_NDIFF32", false, 0, 0xffffffff, false),
++
++  HOWTO (R_XTENSA_SYM32, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_SYM32",
++	 false, 0xffffffff, 0xffffffff, false),
++  HOWTO (R_XTENSA_GOT, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_GOT",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_GOTOFF, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_GOTOFF",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_GOTFUNCDESC, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_GOTFUNCDESC",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_GOTOFFFUNCDESC, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_GOTOFFFUNCDESC",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_FUNCDESC, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_FUNCDESC",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_FUNCDESC_VALUE, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_FUNCDESC_VALUE",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_TLS_GOTTPOFF, 0, 4, 32, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_TLS_GOTTPOFF",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_GOTTLSDESC, 0, 4, 32, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_GOTTLSDESC",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_TLSDESC, 0, 4, 32, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_TLSDESC",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_TLS_FUNCDESC, 0, 0, 0, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_TLS_FUNCDESC",
++	 false, 0, 0, false),
++  HOWTO (R_XTENSA_TLS_GOT, 0, 0, 0, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_TLS_GOT",
++	 false, 0, 0, false),
++  HOWTO (R_XTENSA_TLS_TPOFF_PTR, 0, 0, 0, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_TLS_TPOFF_PTR",
++	 false, 0, 0, false),
++  HOWTO (R_XTENSA_TLS_TPOFF_LOAD, 0, 0, 0, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_TLS_TPOFF_LOAD",
++	 false, 0, 0, false),
++
++  HOWTO (R_XTENSA_SECREL, 0, 4, 32, false, 0, complain_overflow_bitfield,
++	 bfd_elf_generic_reloc, "R_XTENSA_SECREL",
++	 false, 0, 0xffffffff, false),
++  HOWTO (R_XTENSA_GOTSECBASE, 0, 0, 0, false, 0, complain_overflow_dont,
++	 bfd_elf_xtensa_reloc, "R_XTENSA_GOTSECBASE",
++	 false, 0, 0, false),
+ };
+ 
+ #if DEBUG_GEN_RELOC
+@@ -466,6 +516,14 @@ elf_xtensa_reloc_type_lookup (bfd *abfd ATTRIBUTE_UNUSED,
+       TRACE ("BFD_RELOC_XTENSA_TLSDESC_ARG");
+       return &elf_howto_table[(unsigned) R_XTENSA_TLSDESC_ARG ];
+ 
++    case BFD_RELOC_XTENSA_GOTTLSDESC:
++      TRACE ("BFD_RELOC_XTENSA_GOTTLSDESC");
++      return &elf_howto_table[(unsigned) R_XTENSA_GOTTLSDESC ];
++
++    case BFD_RELOC_XTENSA_TLSDESC:
++      TRACE ("BFD_RELOC_XTENSA_TLSDESC");
++      return &elf_howto_table[(unsigned) R_XTENSA_TLSDESC ];
++
+     case BFD_RELOC_XTENSA_TLS_DTPOFF:
+       TRACE ("BFD_RELOC_XTENSA_TLS_DTPOFF");
+       return &elf_howto_table[(unsigned) R_XTENSA_TLS_DTPOFF ];
+@@ -474,6 +532,18 @@ elf_xtensa_reloc_type_lookup (bfd *abfd ATTRIBUTE_UNUSED,
+       TRACE ("BFD_RELOC_XTENSA_TLS_TPOFF");
+       return &elf_howto_table[(unsigned) R_XTENSA_TLS_TPOFF ];
+ 
++    case BFD_RELOC_XTENSA_TLS_GOTTPOFF:
++      TRACE ("BFD_RELOC_XTENSA_TLS_GOTTPOFF");
++      return &elf_howto_table[(unsigned) R_XTENSA_TLS_GOTTPOFF ];
++
++    case BFD_RELOC_XTENSA_TLS_FUNCDESC:
++      TRACE ("BFD_RELOC_XTENSA_TLS_FUNCDESC");
++      return &elf_howto_table[(unsigned) R_XTENSA_TLS_FUNCDESC ];
++
++    case BFD_RELOC_XTENSA_TLS_GOT:
++      TRACE ("BFD_RELOC_XTENSA_TLS_GOT");
++      return &elf_howto_table[(unsigned) R_XTENSA_TLS_GOT ];
++
+     case BFD_RELOC_XTENSA_TLS_FUNC:
+       TRACE ("BFD_RELOC_XTENSA_TLS_FUNC");
+       return &elf_howto_table[(unsigned) R_XTENSA_TLS_FUNC ];
+@@ -486,6 +556,46 @@ elf_xtensa_reloc_type_lookup (bfd *abfd ATTRIBUTE_UNUSED,
+       TRACE ("BFD_RELOC_XTENSA_TLS_CALL");
+       return &elf_howto_table[(unsigned) R_XTENSA_TLS_CALL ];
+ 
++    case BFD_RELOC_XTENSA_TLS_TPOFF_PTR:
++      TRACE ("BFD_RELOC_XTENSA_TLS_TPOFF_PTR");
++      return &elf_howto_table[(unsigned) R_XTENSA_TLS_TPOFF_PTR ];
++
++    case BFD_RELOC_XTENSA_TLS_TPOFF_LOAD:
++      TRACE ("BFD_RELOC_XTENSA_TLS_TPOFF_LOAD");
++      return &elf_howto_table[(unsigned) R_XTENSA_TLS_TPOFF_LOAD ];
++
++    case BFD_RELOC_XTENSA_GOT:
++      TRACE ("BFD_RELOC_XTENSA_GOT");
++      return &elf_howto_table[(unsigned) R_XTENSA_GOT ];
++
++    case BFD_RELOC_XTENSA_GOTOFF:
++      TRACE ("BFD_RELOC_XTENSA_GOTOFF");
++      return &elf_howto_table[(unsigned) R_XTENSA_GOTOFF ];
++
++    case BFD_RELOC_XTENSA_GOTFUNCDESC:
++      TRACE ("BFD_RELOC_XTENSA_GOTFUNCDESC");
++      return &elf_howto_table[(unsigned) R_XTENSA_GOTFUNCDESC ];
++
++    case BFD_RELOC_XTENSA_GOTOFFFUNCDESC:
++      TRACE ("BFD_RELOC_XTENSA_GOTOFFFUNCDESC");
++      return &elf_howto_table[(unsigned) R_XTENSA_GOTOFFFUNCDESC ];
++
++    case BFD_RELOC_XTENSA_FUNCDESC:
++      TRACE ("BFD_RELOC_XTENSA_FUNCDESC");
++      return &elf_howto_table[(unsigned) R_XTENSA_FUNCDESC ];
++
++    case BFD_RELOC_XTENSA_FUNCDESC_VALUE:
++      TRACE ("BFD_RELOC_XTENSA_FUNCDESC_VALUE");
++      return &elf_howto_table[(unsigned) R_XTENSA_FUNCDESC_VALUE ];
++
++    case BFD_RELOC_XTENSA_SECREL:
++      TRACE ("BFD_RELOC_XTENSA_SECREL");
++      return &elf_howto_table[(unsigned) R_XTENSA_SECREL ];
++
++    case BFD_RELOC_XTENSA_GOTSECBASE:
++      TRACE ("BFD_RELOC_XTENSA_GOTSECBASE");
++      return &elf_howto_table[(unsigned) R_XTENSA_GOTSECBASE ];
++
+     default:
+       if (code >= BFD_RELOC_XTENSA_SLOT0_OP
+ 	  && code <= BFD_RELOC_XTENSA_SLOT14_OP)
+@@ -687,6 +797,9 @@ struct elf_xtensa_link_hash_table
+   int plt_reloc_count;
+ 
+   struct elf_xtensa_link_hash_entry *tlsbase;
++
++  /* True if the target system uses FDPIC. */
++  int fdpic_p;
+ };
+ 
+ /* Get the Xtensa ELF linker hash table from a link_info structure.  */
+@@ -760,6 +873,23 @@ elf_xtensa_link_hash_table_create (bfd *abfd)
+   return &ret->elf.root;
+ }
+ 
++/* Create an Xtensa ELF linker hash table for FDPIC.  */
++
++static struct bfd_link_hash_table *
++elf_xtensa_fdpic_link_hash_table_create (bfd *abfd)
++{
++  struct bfd_link_hash_table *ret;
++
++  ret = elf_xtensa_link_hash_table_create (abfd);
++  if (ret)
++    {
++      struct elf_xtensa_link_hash_table *htab = (struct elf_xtensa_link_hash_table *) ret;
++
++      htab->fdpic_p = 1;
++    }
++  return ret;
++}
++
+ /* Copy the extra info we tack onto an elf_link_hash_entry.  */
+ 
+ static void
+@@ -1953,6 +2083,11 @@ elf_xtensa_do_reloc (reloc_howto_type *howto,
+       return bfd_reloc_ok;
+ 
+     case R_XTENSA_PLT:
++    case R_XTENSA_GOT:
++    case R_XTENSA_GOTOFF:
++    case R_XTENSA_GOTFUNCDESC:
++    case R_XTENSA_GOTOFFFUNCDESC:
++    case R_XTENSA_FUNCDESC:
+     case R_XTENSA_TLSDESC_FN:
+     case R_XTENSA_TLSDESC_ARG:
+     case R_XTENSA_TLS_DTPOFF:
+@@ -11508,3 +11643,27 @@ static const struct bfd_elf_special_section elf_xtensa_special_sections[] =
+ #define elf_backend_copy_indirect_symbol     elf_xtensa_copy_indirect_symbol
+ 
+ #include "elf32-target.h"
++
++/* FDPIC Targets.  */
++
++#undef  elf32_bed
++#define elf32_bed			elf32_xtensa_fdpic_bed
++
++#undef  TARGET_LITTLE_SYM
++#define TARGET_LITTLE_SYM		xtensa_elf32_fdpic_le_vec
++#undef  TARGET_LITTLE_NAME
++#define TARGET_LITTLE_NAME		"elf32-xtensa-le-fdpic"
++#undef  TARGET_BIG_SYM
++#define TARGET_BIG_SYM			xtensa_elf32_fdpic_be_vec
++#undef  TARGET_BIG_NAME
++#define TARGET_BIG_NAME			"elf32-xtensa-be-fdpic"
++
++#undef  elf_match_priority
++#define elf_match_priority		128
++#undef  ELF_OSABI
++#define ELF_OSABI			ELFOSABI_XTENSA_FDPIC
++
++#undef  bfd_elf32_bfd_link_hash_table_create
++#define bfd_elf32_bfd_link_hash_table_create elf_xtensa_fdpic_link_hash_table_create
++
++#include "elf32-target.h"
+diff --git a/bfd/libbfd.h b/bfd/libbfd.h
+index 86f22038..b6f91ac1 100644
+--- a/bfd/libbfd.h
++++ b/bfd/libbfd.h
+@@ -2915,6 +2915,14 @@ static const char *const bfd_reloc_code_real_names[] = { "@@uninitialized@@",
+   "BFD_RELOC_XTENSA_JMP_SLOT",
+   "BFD_RELOC_XTENSA_RELATIVE",
+   "BFD_RELOC_XTENSA_PLT",
++  "BFD_RELOC_XTENSA_GOT",
++  "BFD_RELOC_XTENSA_GOTOFF",
++  "BFD_RELOC_XTENSA_GOTFUNCDESC",
++  "BFD_RELOC_XTENSA_GOTOFFFUNCDESC",
++  "BFD_RELOC_XTENSA_FUNCDESC",
++  "BFD_RELOC_XTENSA_FUNCDESC_VALUE",
++  "BFD_RELOC_XTENSA_SECREL",
++  "BFD_RELOC_XTENSA_GOTSECBASE",
+   "BFD_RELOC_XTENSA_DIFF8",
+   "BFD_RELOC_XTENSA_DIFF16",
+   "BFD_RELOC_XTENSA_DIFF32",
+@@ -2955,11 +2963,18 @@ static const char *const bfd_reloc_code_real_names[] = { "@@uninitialized@@",
+   "BFD_RELOC_XTENSA_ASM_SIMPLIFY",
+   "BFD_RELOC_XTENSA_TLSDESC_FN",
+   "BFD_RELOC_XTENSA_TLSDESC_ARG",
++  "BFD_RELOC_XTENSA_GOTTLSDESC",
++  "BFD_RELOC_XTENSA_TLSDESC",
+   "BFD_RELOC_XTENSA_TLS_DTPOFF",
+   "BFD_RELOC_XTENSA_TLS_TPOFF",
++  "BFD_RELOC_XTENSA_TLS_GOTTPOFF",
++  "BFD_RELOC_XTENSA_TLS_FUNCDESC",
++  "BFD_RELOC_XTENSA_TLS_GOT",
+   "BFD_RELOC_XTENSA_TLS_FUNC",
+   "BFD_RELOC_XTENSA_TLS_ARG",
+   "BFD_RELOC_XTENSA_TLS_CALL",
++  "BFD_RELOC_XTENSA_TLS_TPOFF_PTR",
++  "BFD_RELOC_XTENSA_TLS_TPOFF_LOAD",
+   "BFD_RELOC_XTENSA_PDIFF8",
+   "BFD_RELOC_XTENSA_PDIFF16",
+   "BFD_RELOC_XTENSA_PDIFF32",
+diff --git a/bfd/reloc.c b/bfd/reloc.c
+index cbb56dd7..074a27a0 100644
+--- a/bfd/reloc.c
++++ b/bfd/reloc.c
+@@ -6263,6 +6263,37 @@ ENUMDOC
+   Xtensa relocation used in ELF object files for symbols that may
+   require PLT entries.  Otherwise, this is just a generic 32-bit
+   relocation.
++ENUM
++  BFD_RELOC_XTENSA_GOT
++ENUMDOC
++  Xtensa relocation used in ELF object files for symbols that may require
++  GOT entries.  Otherwise, this is just a generic 32-bit relocation.
++ENUM
++  BFD_RELOC_XTENSA_GOTOFF
++ENUMDOC
++  Xtensa relocation for offset relative to _GLOBAL_OFFSET_TABLE_.
++ENUM
++  BFD_RELOC_XTENSA_GOTFUNCDESC
++ENUMDOC
++  TBD
++ENUM
++  BFD_RELOC_XTENSA_GOTOFFFUNCDESC
++ENUMDOC
++  TBD
++ENUM
++  BFD_RELOC_XTENSA_FUNCDESC
++ENUMDOC
++  TBD
++ENUM
++  BFD_RELOC_XTENSA_FUNCDESC_VALUE
++ENUMDOC
++  TBD
++ENUM
++  BFD_RELOC_XTENSA_SECREL
++ENUMX
++  BFD_RELOC_XTENSA_GOTSECBASE
++ENUMDOC
++  Xtensa section-relative offset and GOT entry for a section base.
+ ENUM
+   BFD_RELOC_XTENSA_DIFF8
+ ENUMX
+@@ -6372,16 +6403,30 @@ ENUM
+   BFD_RELOC_XTENSA_TLSDESC_FN
+ ENUMX
+   BFD_RELOC_XTENSA_TLSDESC_ARG
++ENUMX
++  BFD_RELOC_XTENSA_GOTTLSDESC
++ENUMX
++  BFD_RELOC_XTENSA_TLSDESC
+ ENUMX
+   BFD_RELOC_XTENSA_TLS_DTPOFF
+ ENUMX
+   BFD_RELOC_XTENSA_TLS_TPOFF
++ENUMX
++  BFD_RELOC_XTENSA_TLS_GOTTPOFF
++ENUMX
++  BFD_RELOC_XTENSA_TLS_FUNCDESC
++ENUMX
++  BFD_RELOC_XTENSA_TLS_GOT
+ ENUMX
+   BFD_RELOC_XTENSA_TLS_FUNC
+ ENUMX
+   BFD_RELOC_XTENSA_TLS_ARG
+ ENUMX
+   BFD_RELOC_XTENSA_TLS_CALL
++ENUMX
++  BFD_RELOC_XTENSA_TLS_TPOFF_PTR
++ENUMX
++  BFD_RELOC_XTENSA_TLS_TPOFF_LOAD
+ ENUMDOC
+   Xtensa TLS relocations.
+ ENUM
+diff --git a/bfd/targets.c b/bfd/targets.c
+index 18f5782d..aebeaad0 100644
+--- a/bfd/targets.c
++++ b/bfd/targets.c
+@@ -949,6 +949,8 @@ extern const bfd_target xgate_elf32_vec;
+ extern const bfd_target xstormy16_elf32_vec;
+ extern const bfd_target xtensa_elf32_be_vec;
+ extern const bfd_target xtensa_elf32_le_vec;
++extern const bfd_target xtensa_elf32_fdpic_be_vec;
++extern const bfd_target xtensa_elf32_fdpic_le_vec;
+ extern const bfd_target z80_coff_vec;
+ extern const bfd_target z80_elf32_vec;
+ extern const bfd_target z8k_coff_vec;
+@@ -1365,6 +1367,8 @@ static const bfd_target * const _bfd_target_vector[] =
+ 
+ 	&xtensa_elf32_be_vec,
+ 	&xtensa_elf32_le_vec,
++	&xtensa_elf32_fdpic_be_vec,
++	&xtensa_elf32_fdpic_le_vec,
+ 
+ 	&z80_coff_vec,
+ 	&z80_elf32_vec,
+diff --git a/include/elf/xtensa.h b/include/elf/xtensa.h
+index ef50beb5..390054e0 100644
+--- a/include/elf/xtensa.h
++++ b/include/elf/xtensa.h
+@@ -93,6 +93,22 @@ START_RELOC_NUMBERS (elf_xtensa_reloc_type)
+      RELOC_NUMBER (R_XTENSA_NDIFF8, 60)
+      RELOC_NUMBER (R_XTENSA_NDIFF16, 61)
+      RELOC_NUMBER (R_XTENSA_NDIFF32, 62)
++     RELOC_NUMBER (R_XTENSA_SYM32, 63)
++     RELOC_NUMBER (R_XTENSA_GOT, 64)
++     RELOC_NUMBER (R_XTENSA_GOTOFF, 65)
++     RELOC_NUMBER (R_XTENSA_GOTFUNCDESC, 66)
++     RELOC_NUMBER (R_XTENSA_GOTOFFFUNCDESC, 67)
++     RELOC_NUMBER (R_XTENSA_FUNCDESC, 68)
++     RELOC_NUMBER (R_XTENSA_FUNCDESC_VALUE, 69)
++     RELOC_NUMBER (R_XTENSA_TLS_GOTTPOFF, 70)
++     RELOC_NUMBER (R_XTENSA_GOTTLSDESC, 71)
++     RELOC_NUMBER (R_XTENSA_TLSDESC, 72)
++     RELOC_NUMBER (R_XTENSA_TLS_FUNCDESC, 73)
++     RELOC_NUMBER (R_XTENSA_TLS_GOT, 74)
++     RELOC_NUMBER (R_XTENSA_TLS_TPOFF_PTR, 75)
++     RELOC_NUMBER (R_XTENSA_TLS_TPOFF_LOAD, 76)
++     RELOC_NUMBER (R_XTENSA_SECREL, 77)
++     RELOC_NUMBER (R_XTENSA_GOTSECBASE, 78)
+ END_RELOC_NUMBERS (R_XTENSA_max)
+ 
+ /* Processor-specific flags for the ELF header e_flags field.  */
+-- 
+2.43.0
+

@@ -1,0 +1,20 @@
+#!/bin/sh
+# wrover-linux startup
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+# On no-MMU "tmpfs" is ramfs underneath: no size limit, and what you put
+# there comes out of the 4 MB of RAM
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -t tmpfs -o mode=0755 tmpfs /run
+
+# /etc from the etc partition (JFFS2). It is read-only for now: there is no
+# flash write driver for the ESP32 yet. To change a file, edit
+# userland/rootfs/etc, run ./build.sh userland image and ./flash.sh etc.
+mount -t jffs2 -o ro mtd:etc /etc 2>/dev/null ||
+	echo "rcS: etc partition not mounted, using the root's /etc"
+
+hostname -F /etc/hostname
+[ -f /etc/motd ] && cat /etc/motd

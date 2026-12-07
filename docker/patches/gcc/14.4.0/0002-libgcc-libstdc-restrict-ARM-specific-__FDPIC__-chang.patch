@@ -1,0 +1,49 @@
+From 4bb310a0b89d33773437111df722bc0c2a7c2709 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Wed, 8 Nov 2023 12:27:02 -0800
+Subject: [PATCH 2/3] libgcc: libstdc++: restrict ARM-specific __FDPIC__
+ changes
+
+Other ports use data/text-based pointers notion instead of overloading
+pc-relative pointer representation meaning.
+Also the test in the read_encoded_value_with_base doesn't look right as
+it is satisfied not only by the DW_EH_PE_pcrel encoding, but also by the
+DW_EH_PE_datarel.
+---
+ libgcc/unwind-pe.h                       | 4 ++--
+ libstdc++-v3/libsupc++/eh_personality.cc | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/libgcc/unwind-pe.h b/libgcc/unwind-pe.h
+index 13eae00eb..66081241d 100644
+--- a/libgcc/unwind-pe.h
++++ b/libgcc/unwind-pe.h
+@@ -264,10 +264,10 @@ read_encoded_value_with_base (unsigned char encoding, _Unwind_Ptr base,
+ 
+       if (result != 0)
+ 	{
+-#if __FDPIC__
++#if defined (__FDPIC__) && defined (__arm__)
+ 	  /* FDPIC relative addresses imply taking the GOT address
+ 	     into account.  */
+-	  if ((encoding & DW_EH_PE_pcrel) && (encoding & DW_EH_PE_indirect))
++	  if ((encoding & 0x70) == DW_EH_PE_pcrel && (encoding & DW_EH_PE_indirect))
+ 	    {
+ 	      result += _Unwind_gnu_Find_got ((_Unwind_Ptr) u);
+ 	      result = *(_Unwind_Internal_Ptr *) result;
+diff --git a/libstdc++-v3/libsupc++/eh_personality.cc b/libstdc++-v3/libsupc++/eh_personality.cc
+index be8fb7b10..bd25b92a0 100644
+--- a/libstdc++-v3/libsupc++/eh_personality.cc
++++ b/libstdc++-v3/libsupc++/eh_personality.cc
+@@ -94,7 +94,7 @@ get_ttype_entry (lsda_header_info *info, _uleb128_t i)
+ 
+   i *= size_of_encoded_value (info->ttype_encoding);
+   read_encoded_value_with_base (
+-#if __FDPIC__
++#if defined (__FDPIC__) && defined (__arm__)
+ 				/* Force these flags to make sure to
+ 				   take the GOT into account.  */
+ 				(DW_EH_PE_pcrel | DW_EH_PE_indirect),
+-- 
+2.43.0
+

@@ -1,0 +1,63 @@
+From 547b8a821b5e5e0ba8e3a9aeb9a41f700e262279 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Wed, 15 May 2024 15:24:11 -0700
+Subject: [PATCH 08/11] bfd: ld: xtensa: debug space allocation/use counters
+ for FDPIC relocations
+
+---
+ bfd/elf32-xtensa.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/bfd/elf32-xtensa.c b/bfd/elf32-xtensa.c
+index b2d03d21..eb1c7ddc 100644
+--- a/bfd/elf32-xtensa.c
++++ b/bfd/elf32-xtensa.c
+@@ -4998,6 +4998,36 @@ elf_xtensa_finish_dynamic_sections (bfd *output_bfd,
+   return true;
+ }
+ 
++
++static bool
++elf_xtensa_fdpic_symbol_check_alloc (struct elf_link_hash_entry *h,
++				     void *arg ATTRIBUTE_UNUSED)
++{
++  struct elf_xtensa_link_hash_entry *eh = elf_xtensa_hash_entry (h);
++
++  if (h->root.type == bfd_link_hash_indirect)
++    return true;
++  if (eh->fdpic_cnts.rofixup_alloc != eh->fdpic_cnts.rofixup_used
++      || eh->fdpic_cnts.srel_alloc != eh->fdpic_cnts.srel_used)
++    {
++      fprintf (stderr, "%s: alloc/use counters don't match for %s (rofixup: %ld/%ld, srel: %ld/%ld)\n",
++	       __func__, h->root.root.string,
++	       eh->fdpic_cnts.rofixup_alloc,
++	       eh->fdpic_cnts.rofixup_used,
++	       eh->fdpic_cnts.srel_alloc,
++	       eh->fdpic_cnts.srel_used);
++    }
++  return true;
++}
++
++static void
++elf_xtensa_fdpic_check_allocations (struct bfd_link_info *info)
++{
++  elf_link_hash_traverse (elf_hash_table (info),
++			  elf_xtensa_fdpic_symbol_check_alloc,
++			  (void *) info);
++}
++
+ static bool
+ elf_xtensa_fdpic_finish_dynamic_sections (bfd *output_bfd,
+ 					  struct bfd_link_info *info)
+@@ -5008,6 +5038,8 @@ elf_xtensa_fdpic_finish_dynamic_sections (bfd *output_bfd,
+   if (htab == NULL)
+     return false;
+ 
++  elf_xtensa_fdpic_check_allocations (info);
++
+   if (elf_hash_table (info)->dynamic_sections_created)
+     {
+       bfd *dynobj;
+-- 
+2.43.0
+

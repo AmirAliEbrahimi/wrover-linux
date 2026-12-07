@@ -1,0 +1,6 @@
+# wrover-linux /etc/inittab (BusyBox init; runlevels are ignored)
+::sysinit:/etc/init.d/rcS
+# a root shell on the serial console, restarted when it exits
+console::respawn:-/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

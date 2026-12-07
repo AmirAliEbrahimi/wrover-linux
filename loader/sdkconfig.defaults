@@ -1,0 +1,43 @@
+# wrover-linux loader, ESP32-WROVER-E / -IE (8 MB flash, 8 MB PSRAM)
+# Checked against ESP-IDF v6.1.1.
+CONFIG_IDF_TARGET="esp32"
+
+# WROVER-E/IE carry an ESP32-D0WD-V3 (rev 3): no PSRAM cache workaround needed
+CONFIG_ESP32_REV_MIN_3=y
+
+# Flash: 8 MB, DIO at 80 MHz
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Some modules ship a BoyaMicro flash; use its driver rather than the generic one
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
+
+# PSRAM: initialise it and map the first 4 MB at 0x3f800000 for Linux.
+# USE_MEMMAP keeps it out of ESP-IDF's heap entirely (Linux owns all of it).
+# Needs esp_psram in main/CMakeLists.txt (MINIMAL_BUILD).
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_BOOT_INIT=y
+CONFIG_SPIRAM_TYPE_AUTO=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_USE_MEMMAP=y
+# CONFIG_SPIRAM_MEMTEST is not set
+# CONFIG_SPIRAM_BANKSWITCH_ENABLE is not set
+
+# Linux runs on the PRO CPU; the APP CPU is never started
+CONFIG_FREERTOS_UNICORE=y
+
+# Linux doesn't feed ESP-IDF's watchdogs
+# CONFIG_BOOTLOADER_WDT_ENABLE is not set
+# CONFIG_ESP_TASK_WDT_EN is not set
+# CONFIG_ESP_INT_WDT is not set
+
+# Quiet boot: errors from the bootloader, the loader's own line or two
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+
+# Full speed; the kernel calibrates its clock from this
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

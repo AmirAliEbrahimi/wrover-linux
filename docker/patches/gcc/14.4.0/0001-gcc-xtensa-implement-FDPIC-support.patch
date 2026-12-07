@@ -1,0 +1,1288 @@
+From 51713f2d51516b9ce31bcc6f8c90e4b01aabf669 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Thu, 22 Sep 2022 03:50:30 -0700
+Subject: [PATCH 1/3] gcc: xtensa: implement FDPIC support
+
+TODO:
+- delegitimization of new unspecs to fix target warnings when building
+  with -g
+- PLT?
+---
+ gcc/config.gcc                    |  13 +
+ gcc/config/xtensa/elf.h           |   4 +-
+ gcc/config/xtensa/fdpic.h         |  27 ++
+ gcc/config/xtensa/linux.h         |  22 +-
+ gcc/config/xtensa/muslfdpic.h     |  22 ++
+ gcc/config/xtensa/predicates.md   |   1 +
+ gcc/config/xtensa/uclibcfdpic.h   |  22 ++
+ gcc/config/xtensa/xtensa-protos.h |   3 +-
+ gcc/config/xtensa/xtensa.cc       | 427 ++++++++++++++++++++++++++++--
+ gcc/config/xtensa/xtensa.h        |  72 ++++-
+ gcc/config/xtensa/xtensa.md       | 130 ++++++++-
+ gcc/config/xtensa/xtensa.opt      |   4 +
+ libgcc/config.host                |  10 +-
+ libgcc/config/xtensa/elf-lib.h    |  26 ++
+ libgcc/config/xtensa/t-muslfdpic  |   6 +
+ libgcc/unwind-dw2-fde-dip.c       |   9 +-
+ 16 files changed, 746 insertions(+), 52 deletions(-)
+ create mode 100644 gcc/config/xtensa/fdpic.h
+ create mode 100644 gcc/config/xtensa/muslfdpic.h
+ create mode 100644 gcc/config/xtensa/uclibcfdpic.h
+ create mode 100644 libgcc/config/xtensa/elf-lib.h
+ create mode 100644 libgcc/config/xtensa/t-muslfdpic
+
+diff --git a/gcc/config.gcc b/gcc/config.gcc
+index 039fa4694..61b977058 100644
+--- a/gcc/config.gcc
++++ b/gcc/config.gcc
+@@ -3603,6 +3603,19 @@ xtensa*-*-elf*)
+ xtensa*-*-linux*)
+ 	tm_file="${tm_file} elfos.h gnu-user.h linux.h glibc-stdint.h xtensa/linux.h"
+ 	tmake_file="${tmake_file} xtensa/t-xtensa"
++	case ${target} in
++	xtensa*-*-*fdpic)
++		tm_file="${tm_file} xtensa/fdpic.h"
++		;;
++	esac
++	case ${target} in
++	xtensa*-*-muslfdpic)
++		tm_file="${tm_file} xtensa/muslfdpic.h"
++		;;
++	xtensa*-*-uclibcfdpic)
++		tm_file="${tm_file} xtensa/uclibcfdpic.h"
++		;;
++	esac
+ 	;;
+ xtensa*-*-uclinux*)
+ 	tm_file="${tm_file} elfos.h gnu-user.h linux.h glibc-stdint.h xtensa/uclinux.h"
+diff --git a/gcc/config/xtensa/elf.h b/gcc/config/xtensa/elf.h
+index aa14f9d01..566b9fec2 100644
+--- a/gcc/config/xtensa/elf.h
++++ b/gcc/config/xtensa/elf.h
+@@ -49,7 +49,9 @@ along with GCC; see the file COPYING3.  If not see
+   %{mauto-litpools:--auto-litpools} \
+   %{mno-auto-litpools:--no-auto-litpools} \
+   %{mabi=windowed:--abi-windowed} \
+-  %{mabi=call0:--abi-call0}"
++  %{mabi=call0:--abi-call0} \
++  %{mfdpic:--fdpic} \
++  %{mno-fdpic:--no-fdpic}"
+ 
+ #undef LIB_SPEC
+ #define LIB_SPEC "-lc -lsim -lc -lhandlers-sim -lhal"
+diff --git a/gcc/config/xtensa/fdpic.h b/gcc/config/xtensa/fdpic.h
+new file mode 100644
+index 000000000..b79cf2366
+--- /dev/null
++++ b/gcc/config/xtensa/fdpic.h
+@@ -0,0 +1,27 @@
++/* Xtensa FDPIC ABI configuration.
++   Copyright (C) 2024 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#undef	TARGET_FDPIC_CC1_SPEC
++#define TARGET_FDPIC_CC1_SPEC "%{!mno-fdpic:-mfdpic}"
++
++#undef	TARGET_FDPIC_ASM_SPEC
++#define TARGET_FDPIC_ASM_SPEC "%{!mno-fdpic:--fdpic}"
++
++#undef	TARGET_FDPIC_LINKER_EMULATION
++#define TARGET_FDPIC_LINKER_EMULATION "%{!mno-fdpic:-m elf32xtensa_fdpic}"
+diff --git a/gcc/config/xtensa/linux.h b/gcc/config/xtensa/linux.h
+index 03ec8e725..8d6d63327 100644
+--- a/gcc/config/xtensa/linux.h
++++ b/gcc/config/xtensa/linux.h
+@@ -46,10 +46,24 @@ along with GCC; see the file COPYING3.  If not see
+   %{mauto-litpools:--auto-litpools} \
+   %{mno-auto-litpools:--no-auto-litpools} \
+   %{mabi=windowed:--abi-windowed} \
+-  %{mabi=call0:--abi-call0}"
++  %{mabi=call0:--abi-call0} " TARGET_FDPIC_ASM_SPEC
++
++#define TARGET_FDPIC_ASM_SPEC \
++ "%{mfdpic:--fdpic} \
++  %{mno-fdpic:--no-fdpic}"
++
+ 
+ #define GLIBC_DYNAMIC_LINKER "/lib/ld.so.1"
+ 
++#undef MUSL_DYNAMIC_LINKER
++#define MUSL_DYNAMIC_LINKER \
++  "/lib/ld-musl-xtensa%{mfdpic:-fdpic}.so.1"
++
++#undef	CC1_SPEC
++#define CC1_SPEC GNU_USER_TARGET_CC1_SPEC TARGET_FDPIC_CC1_SPEC
++
++#define TARGET_FDPIC_CC1_SPEC ""
++
+ #undef LINK_SPEC
+ #define LINK_SPEC \
+  "%{shared:-shared} \
+@@ -60,7 +74,11 @@ along with GCC; see the file COPYING3.  If not see
+     %{static-pie:-static -pie --no-dynamic-linker -z text} \
+     %{static:-static}} \
+   %{mabi=windowed:--abi-windowed} \
+-  %{mabi=call0:--abi-call0}"
++  %{mabi=call0:--abi-call0} " TARGET_FDPIC_LINKER_EMULATION
++
++#define TARGET_FDPIC_LINKER_EMULATION \
++ "%{mfdpic:-m elf32xtensa_fdpic} \
++  %{mno-fdpic:-m elf32xtensa}"
+ 
+ #undef LOCAL_LABEL_PREFIX
+ #define LOCAL_LABEL_PREFIX	"."
+diff --git a/gcc/config/xtensa/muslfdpic.h b/gcc/config/xtensa/muslfdpic.h
+new file mode 100644
+index 000000000..daa9e214f
+--- /dev/null
++++ b/gcc/config/xtensa/muslfdpic.h
+@@ -0,0 +1,22 @@
++/* Xtensa configuration for *-muslfdpic targets.
++   Copyright (C) 2024 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#undef MUSL_DYNAMIC_LINKER
++#define MUSL_DYNAMIC_LINKER \
++  "/lib/ld-musl-xtensa%{!mno-fdpic:-fdpic}.so.1"
+diff --git a/gcc/config/xtensa/predicates.md b/gcc/config/xtensa/predicates.md
+index a296c7ecc..88f371f59 100644
+--- a/gcc/config/xtensa/predicates.md
++++ b/gcc/config/xtensa/predicates.md
+@@ -150,6 +150,7 @@
+ 			    || ! xtensa_split1_finished_p ()"))
+ 	  (and (match_code "const_int,const_double,const,symbol_ref,label_ref")
+ 	       (match_test "(TARGET_CONST16 || TARGET_AUTO_LITPOOLS)
++			    && (!TARGET_FDPIC || xtensa_legitimate_pic_operand_p (op))
+ 			    && CONSTANT_P (op)")))))
+ 
+ ;; Accept the floating point constant 1 in the appropriate mode.
+diff --git a/gcc/config/xtensa/uclibcfdpic.h b/gcc/config/xtensa/uclibcfdpic.h
+new file mode 100644
+index 000000000..76be8118f
+--- /dev/null
++++ b/gcc/config/xtensa/uclibcfdpic.h
+@@ -0,0 +1,22 @@
++/* Xtensa configuration for *-uclibcfdpic targets.
++   Copyright (C) 2024 Free Software Foundation, Inc.
++
++This file is part of GCC.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++You should have received a copy of the GNU General Public License
++along with GCC; see the file COPYING3.  If not see
++<http://www.gnu.org/licenses/>.  */
++
++#undef	STARTFILE_SPEC
++#define STARTFILE_SPEC "%{!mno-fdpic:%{!shared:crtreloc.o%s}} " \
++  GNU_USER_TARGET_STARTFILE_SPEC
+diff --git a/gcc/config/xtensa/xtensa-protos.h b/gcc/config/xtensa/xtensa-protos.h
+index 508d5b28a..3e4dbd51f 100644
+--- a/gcc/config/xtensa/xtensa-protos.h
++++ b/gcc/config/xtensa/xtensa-protos.h
+@@ -37,6 +37,7 @@ extern int xt_true_regnum (rtx);
+ extern int xtensa_valid_move (machine_mode, rtx *);
+ extern int smalloffset_mem_p (rtx);
+ extern int constantpool_mem_p (rtx);
++extern bool xtensa_legitimate_pic_operand_p (rtx);
+ extern void xtensa_extend_reg (rtx, rtx);
+ extern void xtensa_expand_conditional_branch (rtx *, machine_mode);
+ extern int xtensa_expand_conditional_move (rtx *, int);
+@@ -53,7 +54,7 @@ extern void xtensa_expand_atomic (enum rtx_code, rtx, rtx, rtx, bool);
+ extern void xtensa_emit_loop_end (rtx_insn *, rtx *);
+ extern char *xtensa_emit_branch (bool, rtx *);
+ extern char *xtensa_emit_movcc (bool, bool, bool, rtx *);
+-extern void xtensa_expand_call (int, rtx *);
++extern void xtensa_expand_call (int, rtx *, bool);
+ extern char *xtensa_emit_call (int, rtx *);
+ extern char *xtensa_emit_sibcall (int, rtx *);
+ extern bool xtensa_tls_referenced_p (rtx);
+diff --git a/gcc/config/xtensa/xtensa.cc b/gcc/config/xtensa/xtensa.cc
+index 9beac9324..84cf92ccb 100644
+--- a/gcc/config/xtensa/xtensa.cc
++++ b/gcc/config/xtensa/xtensa.cc
+@@ -154,6 +154,7 @@ static bool xtensa_frame_pointer_required (void);
+ static rtx xtensa_static_chain (const_tree, bool);
+ static void xtensa_asm_trampoline_template (FILE *);
+ static void xtensa_trampoline_init (rtx, tree, rtx);
++static bool xtensa_assemble_integer (rtx, unsigned int, int);
+ static bool xtensa_output_addr_const_extra (FILE *, rtx);
+ static bool xtensa_cannot_force_const_mem (machine_mode, rtx);
+ 
+@@ -300,6 +301,9 @@ static rtx xtensa_delegitimize_address (rtx);
+ #undef TARGET_OPTION_OVERRIDE
+ #define TARGET_OPTION_OVERRIDE xtensa_option_override
+ 
++#undef  TARGET_ASM_INTEGER
++#define TARGET_ASM_INTEGER xtensa_assemble_integer
++
+ #undef TARGET_ASM_OUTPUT_ADDR_CONST_EXTRA
+ #define TARGET_ASM_OUTPUT_ADDR_CONST_EXTRA xtensa_output_addr_const_extra
+ 
+@@ -625,6 +629,17 @@ xtensa_tls_symbol_p (rtx x)
+   return GET_CODE (x) == SYMBOL_REF && SYMBOL_REF_TLS_MODEL (x) != 0;
+ }
+ 
++bool
++xtensa_legitimate_pic_operand_p (rtx x)
++{
++  poly_int64 offset;
++
++  x = xtensa_delegitimize_address (x);
++  x = strip_offset (x, &offset);
++  if (SYMBOL_REF_P (x) || LABEL_REF_P (x))
++    return false;
++  return true;
++}
+ 
+ void
+ xtensa_extend_reg (rtx dst, rtx src)
+@@ -1259,6 +1274,151 @@ xtensa_constantsynth (rtx dst, HOST_WIDE_INT srcval)
+   return 0;
+ }
+ 
++/* Try to determine whether an object, referenced via ORIG, will be
++   placed in the text or data segment.  This is used in FDPIC mode, to
++   decide which relocations to use when accessing ORIG.  *IS_READONLY
++   is set to true if ORIG is a read-only location, false otherwise.
++   Return true if we could determine the location of ORIG, false
++   otherwise.  *IS_READONLY is valid only when we return true.  */
++static bool
++xtensa_is_segment_info_known (rtx orig, bool *is_readonly)
++{
++  *is_readonly = false;
++
++  if (LABEL_REF_P (orig))
++    {
++      *is_readonly = true;
++      return true;
++    }
++
++  if (SYMBOL_REF_P (orig))
++    {
++      if (CONSTANT_POOL_ADDRESS_P (orig) || SYMBOL_REF_FUNCTION_P (orig))
++	{
++	  *is_readonly = true;
++	  return true;
++	}
++      if (SYMBOL_REF_LOCAL_P (orig)
++	  && !SYMBOL_REF_EXTERNAL_P (orig)
++	  && SYMBOL_REF_DECL (orig)
++	  && (!DECL_P (SYMBOL_REF_DECL (orig))
++	      || !DECL_COMMON (SYMBOL_REF_DECL (orig))))
++	{
++	  tree decl = SYMBOL_REF_DECL (orig);
++	  tree init = (TREE_CODE (decl) == VAR_DECL)
++	    ? DECL_INITIAL (decl) : (TREE_CODE (decl) == CONSTRUCTOR)
++	    ? decl : 0;
++	  int reloc = 0;
++	  bool named_section, readonly;
++
++	  if (init && init != error_mark_node)
++	    reloc = compute_reloc_for_constant (init);
++
++	  named_section = TREE_CODE (decl) == VAR_DECL
++	    && lookup_attribute ("section", DECL_ATTRIBUTES (decl));
++	  readonly = decl_readonly_section (decl, reloc);
++
++	  /* We don't know where the link script will put a named
++	     section, so return false in such a case.  */
++	  if (named_section)
++	    return false;
++
++	  *is_readonly = readonly;
++	  return true;
++	}
++
++      /* We don't know.  */
++      return false;
++    }
++
++  gcc_unreachable ();
++}
++
++static rtx_insn *
++xtensa_fdpic_load_static_addr_ro (rtx dst, rtx src, rtx initial_fdpic_reg,
++				  rtx tmp1, rtx tmp2)
++{
++  gcc_assert (tmp1 != tmp2);
++
++  emit_move_insn (tmp1, gen_sym_SECREL (src));
++  emit_insn(gen_load_gotsecbase (tmp2, initial_fdpic_reg, src));
++  return emit_insn (gen_addsi3 (dst, tmp1, tmp2));
++}
++
++/* Generate code to load the address of a static var under FDPIC.  */
++static rtx_insn *
++xtensa_pic_static_addr (rtx dst, rtx src)
++{
++  rtx_insn *insn;
++  rtx initial_fdpic_reg = get_hard_reg_initial_val (Pmode, FDPIC_REG);
++  rtx tmp1 = can_create_pseudo_p () ? gen_reg_rtx (Pmode) : dst;
++  rtx tmp2 = can_create_pseudo_p () ? gen_reg_rtx (Pmode) : dst;
++  bool is_readonly;
++  bool segment_info_known = xtensa_is_segment_info_known (src, &is_readonly);
++
++  if (segment_info_known && is_readonly && tmp1 != tmp2
++      && (!SYMBOL_REF_P (src) || !SYMBOL_REF_FUNCTION_P (src)))
++    {
++      insn = xtensa_fdpic_load_static_addr_ro (dst, src, initial_fdpic_reg, tmp1, tmp2);
++    }
++  else
++    {
++      rtx got_src = SYMBOL_REF_P (src) && SYMBOL_REF_FUNCTION_P (src)
++	? gen_sym_GOT_FUNCDESC (src) : gen_sym_GOT (src);
++
++      emit_move_insn (tmp1, got_src);
++      emit_insn (gen_addsi3 (tmp2, tmp1, initial_fdpic_reg));
++      if (LABEL_REF_P (src)
++	  || (SYMBOL_REF_FUNCTION_P (src) && !SYMBOL_REF_LOCAL_P (src))
++	  || (!SYMBOL_REF_FUNCTION_P (src)
++	      && (!SYMBOL_REF_LOCAL_P (src)
++		  || !segment_info_known || is_readonly)))
++	insn = emit_move_insn (dst, gen_rtx_MEM (Pmode, tmp2));
++      else
++	insn = emit_move_insn (dst, tmp2);
++    }
++  return insn;
++}
++
++static rtx
++legitimize_pic_address (rtx orig, rtx reg)
++{
++  if (!reg)
++    {
++      gcc_assert (can_create_pseudo_p ());
++      reg = gen_reg_rtx (Pmode);
++    }
++
++  if (SYMBOL_REF_P (orig) || LABEL_REF_P (orig))
++    {
++      rtx_insn *insn = xtensa_pic_static_addr (reg, orig);
++
++      // breaks generated code
++      set_unique_reg_note (insn, REG_EQUAL, orig);
++      return reg;
++    }
++  else if (GET_CODE (orig) == CONST)
++    {
++      rtx base, offset;
++
++      gcc_assert (GET_CODE (XEXP (orig, 0)) == PLUS);
++
++      base = legitimize_pic_address (XEXP (XEXP (orig, 0), 0), reg);
++      offset = legitimize_pic_address (XEXP (XEXP (orig, 0), 1),
++				       reg == base ? NULL : reg);
++
++      if (CONST_INT_P (offset)
++	  && (xtensa_simm8 (INTVAL (offset))
++	      || xtensa_simm8x256 (INTVAL (offset))))
++	return plus_constant (Pmode, base, INTVAL (offset));
++      else
++	offset = force_reg (SImode, offset);
++
++      return gen_rtx_PLUS (Pmode, base, offset);
++    }
++
++  return orig;
++}
+ 
+ /* Emit insns to move operands[1] into operands[0].
+    Return 1 if we have written out everything that needs to be done to
+@@ -1294,6 +1454,12 @@ xtensa_emit_move_sequence (rtx *operands, machine_mode mode)
+ 	  emit_move_insn (dst, src);
+ 	  return 1;
+ 	}
++      else if (TARGET_FDPIC && !xtensa_legitimate_pic_operand_p (src))
++	{
++	  rtx tmp = legitimize_pic_address (src, can_create_pseudo_p () ? NULL : dst);
++	  emit_move_insn (dst, tmp);
++	  return 1;
++	}
+ 
+       if (! TARGET_AUTO_LITPOOLS && ! TARGET_CONST16
+ 	  && ! (CONST_INT_P (src) && can_create_pseudo_p ()))
+@@ -2238,28 +2404,92 @@ xtensa_emit_movcc (bool inverted, bool isfp, bool isbool, rtx *operands)
+   return result;
+ }
+ 
++static rtx
++xtensa_make_indirect_call_reg (rtx addr)
++{
++  /* This may be called while generating MI thunk when we pretend
++     that reload is over.  Use a8 as a temporary register in that case.  */
++  rtx reg = can_create_pseudo_p ()
++    ? copy_to_mode_reg (Pmode, addr)
++    : copy_to_suggested_reg (addr,
++			     gen_rtx_REG (Pmode, A8_REG),
++			     Pmode);
++  return reg;
++}
++
++static rtx
++xtensa_prepare_fdpic_call (rtx addr, bool sibcall)
++{
++  rtx reg;
++  bool symbol = SYMBOL_REF_P (addr);
++  bool local = symbol && SYMBOL_REF_LOCAL_P (addr);
++  rtx fdpic_reg = gen_rtx_REG (Pmode, FDPIC_REG);
++  rtx initial_fdpic_reg;
++
++  if (can_create_pseudo_p ())
++    {
++      initial_fdpic_reg = get_hard_reg_initial_val (Pmode, FDPIC_REG);
++    }
++  else
++    {
++      /* It should only happen in the MI thunk and thus the call must be
++	 a sibcall and FDPIC register must hold its initial value.  */
++      gcc_assert (sibcall);
++      initial_fdpic_reg = fdpic_reg;
++    }
++
++  if (local)
++    {
++      rtx tmp;
++
++      if (can_create_pseudo_p ())
++	{
++	  reg = gen_reg_rtx (Pmode);
++	  tmp = gen_reg_rtx (Pmode);
++	}
++      else
++	{
++	  reg = gen_rtx_REG (Pmode, A8_REG);
++	  tmp = gen_rtx_REG (Pmode, A9_REG);
++	}
++
++      xtensa_fdpic_load_static_addr_ro (reg, addr, initial_fdpic_reg, reg, tmp);
++      emit_move_insn (fdpic_reg, initial_fdpic_reg);
++    }
++  else
++    {
++      if (symbol)
++	addr = gen_sym_GOTOFF_FUNCDESC (addr);
++      reg = xtensa_make_indirect_call_reg (addr);
++      if (symbol)
++	emit_insn (gen_addsi3 (reg, reg, initial_fdpic_reg));
++      emit_move_insn (fdpic_reg,
++		      gen_rtx_MEM (Pmode, plus_constant (Pmode, reg, 4)));
++      emit_move_insn (reg, gen_rtx_MEM (Pmode, reg));
++    }
++  return reg;
++}
++
+ 
+ void
+-xtensa_expand_call (int callop, rtx *operands)
++xtensa_expand_call (int callop, rtx *operands, bool sibcall)
+ {
+   rtx call;
+   rtx_insn *call_insn;
+   rtx addr = XEXP (operands[callop], 0);
+ 
+-  if (flag_pic && SYMBOL_REF_P (addr)
+-      && (!SYMBOL_REF_LOCAL_P (addr) || SYMBOL_REF_EXTERNAL_P (addr)))
+-    addr = gen_sym_PLT (addr);
+-
+-  if (!call_insn_operand (addr, VOIDmode))
++  if (TARGET_FDPIC)
+     {
+-      /* This may be called while generating MI thunk when we pretend
+-	 that reload is over.  Use a8 as a temporary register in that case.  */
+-      rtx reg = can_create_pseudo_p ()
+-	? copy_to_mode_reg (Pmode, addr)
+-	: copy_to_suggested_reg (addr,
+-				 gen_rtx_REG (Pmode, A8_REG),
+-				 Pmode);
+-      XEXP (operands[callop], 0) = reg;
++      XEXP (operands[callop], 0) = xtensa_prepare_fdpic_call (addr, sibcall);
++    }
++  else
++    {
++      if (flag_pic && SYMBOL_REF_P (addr)
++	  && (!SYMBOL_REF_LOCAL_P (addr) || SYMBOL_REF_EXTERNAL_P (addr)))
++	addr = gen_sym_PLT (addr);
++
++      if (!call_insn_operand (addr, VOIDmode))
++	XEXP (operands[callop], 0) = xtensa_make_indirect_call_reg (addr);
+     }
+ 
+   call = gen_rtx_CALL (VOIDmode, operands[callop], operands[callop + 1]);
+@@ -2269,6 +2499,13 @@ xtensa_expand_call (int callop, rtx *operands)
+ 
+   call_insn = emit_call_insn (call);
+ 
++  if (TARGET_FDPIC)
++    {
++      rtx fdpic_reg = gen_rtx_REG (Pmode, FDPIC_REG);
++
++      use_reg (&CALL_INSN_FUNCTION_USAGE (call_insn), fdpic_reg);
++    }
++
+   if (TARGET_WINDOWED_ABI)
+     {
+       /*
+@@ -2284,7 +2521,6 @@ xtensa_expand_call (int callop, rtx *operands)
+     }
+ }
+ 
+-
+ char *
+ xtensa_emit_call (int callop, rtx *operands)
+ {
+@@ -2398,15 +2634,34 @@ xtensa_call_tls_desc (rtx sym, rtx *retp)
+   rtx_insn *call_insn, *insns;
+ 
+   start_sequence ();
+-  fn = gen_reg_rtx (Pmode);
+   arg = gen_reg_rtx (Pmode);
+   a_io = gen_rtx_REG (Pmode, WINDOW_SIZE + 2);
+ 
+-  emit_insn (gen_tls_func (fn, sym));
+-  emit_insn (gen_tls_arg (arg, sym));
+-  emit_move_insn (a_io, arg);
+-  call_insn = emit_call_insn (gen_tls_call (a_io, fn, sym, const1_rtx));
+-  use_reg (&CALL_INSN_FUNCTION_USAGE (call_insn), a_io);
++  if (TARGET_FDPIC)
++    {
++      rtx initial_fdpic_reg = get_hard_reg_initial_val (Pmode, FDPIC_REG);
++      rtx fdpic_reg = gen_rtx_REG (Pmode, FDPIC_REG);
++      rtx tls_funcdesc = gen_reg_rtx (Pmode);
++      rtx tls_func = gen_reg_rtx (Pmode);
++
++      emit_insn (gen_tls_arg (arg, sym));
++      emit_insn (gen_tlsgd_add (a_io, arg, initial_fdpic_reg, sym));
++      emit_insn (gen_tlsgd_ld_funcdesc (tls_funcdesc, a_io, sym));
++      emit_insn (gen_tlsgd_ld_got (fdpic_reg, tls_funcdesc, sym));
++      emit_insn (gen_tlsgd_ld_func (tls_func, tls_funcdesc, sym));
++      call_insn = emit_call_insn (gen_tls_call (a_io, tls_func, sym, const1_rtx));
++      use_reg (&CALL_INSN_FUNCTION_USAGE (call_insn), a_io);
++      use_reg (&CALL_INSN_FUNCTION_USAGE (call_insn), fdpic_reg);
++    }
++  else
++    {
++      fn = gen_reg_rtx (Pmode);
++      emit_insn (gen_tls_func (fn, sym));
++      emit_insn (gen_tls_arg (arg, sym));
++      emit_move_insn (a_io, arg);
++      call_insn = emit_call_insn (gen_tls_call (a_io, fn, sym, const1_rtx));
++      use_reg (&CALL_INSN_FUNCTION_USAGE (call_insn), a_io);
++    }
+   insns = get_insns ();
+   end_sequence ();
+ 
+@@ -2443,7 +2698,26 @@ xtensa_legitimize_tls_address (rtx x)
+     case TLS_MODEL_LOCAL_EXEC:
+       tp = gen_reg_rtx (SImode);
+       emit_insn (gen_get_thread_pointersi (tp));
+-      addend = force_reg (SImode, gen_sym_TPOFF (x));
++      if (TARGET_FDPIC)
++	{
++	  rtx initial_fdpic_reg = get_hard_reg_initial_val (Pmode, FDPIC_REG);
++	  rtx tmp = gen_reg_rtx (Pmode);
++
++	  if (model == TLS_MODEL_INITIAL_EXEC)
++	    {
++	      addend = force_reg (SImode, gen_sym_GOTTPOFF (x));
++	      emit_insn (gen_tlsie_add (tmp, addend, initial_fdpic_reg, x));
++	      emit_insn (gen_tlsie_ld_tpoff (addend, tmp, x));
++	    }
++	  else
++	    {
++	      addend = force_reg (SImode, gen_sym_TPOFF (x));
++	    }
++	}
++      else
++	{
++	  addend = force_reg (SImode, gen_sym_TPOFF (x));
++	}
+       emit_insn (gen_addsi3 (dest, tp, addend));
+       break;
+ 
+@@ -2530,6 +2804,7 @@ xtensa_tls_referenced_p (rtx x)
+ 	switch (XINT (x, 1))
+ 	  {
+ 	  case UNSPEC_TPOFF:
++	  case UNSPEC_GOTTPOFF:
+ 	  case UNSPEC_DTPOFF:
+ 	  case UNSPEC_TLS_FUNC:
+ 	  case UNSPEC_TLS_ARG:
+@@ -2683,6 +2958,11 @@ xtensa_match_CLAMPS_imms_p (rtx cst_max, rtx cst_min)
+ static bool
+ xtensa_cannot_force_const_mem (machine_mode mode ATTRIBUTE_UNUSED, rtx x)
+ {
++  rtx base, offset;
++  split_const (x, &base, &offset);
++
++  if (TARGET_FDPIC && SYMBOL_REF_P (base))
++    return true;
+   return xtensa_tls_referenced_p (x);
+ }
+ 
+@@ -3206,6 +3486,22 @@ print_operand_address (FILE *file, rtx addr)
+     }
+ }
+ 
++static bool
++xtensa_assemble_integer (rtx x, unsigned int size, int aligned_p)
++{
++  if (flag_pic && TARGET_FDPIC)
++    {
++      if (SYMBOL_REF_P (x) && SYMBOL_REF_FUNCTION_P (x))
++	{
++	  fputs ("\t.word\t", asm_out_file);
++	  output_addr_const (asm_out_file, x);
++	  fputs ("@FUNCDESC\n", asm_out_file);
++	  return true;
++	}
++    }
++  return default_assemble_integer (x, size, aligned_p);
++}
++
+ /* Implement TARGET_ASM_OUTPUT_ADDR_CONST_EXTRA.  */
+ 
+ static bool
+@@ -3219,6 +3515,10 @@ xtensa_output_addr_const_extra (FILE *fp, rtx x)
+ 	  output_addr_const (fp, XVECEXP (x, 0, 0));
+ 	  fputs ("@TPOFF", fp);
+ 	  return true;
++	case UNSPEC_GOTTPOFF:
++	  output_addr_const (fp, XVECEXP (x, 0, 0));
++	  fputs ("@GOTTPOFF", fp);
++	  return true;
+ 	case UNSPEC_DTPOFF:
+ 	  output_addr_const (fp, XVECEXP (x, 0, 0));
+ 	  fputs ("@DTPOFF", fp);
+@@ -3231,6 +3531,56 @@ xtensa_output_addr_const_extra (FILE *fp, rtx x)
+ 	      return true;
+ 	    }
+ 	  break;
++	case UNSPEC_GOT:
++	  if (flag_pic)
++	    {
++	      output_addr_const (fp, XVECEXP (x, 0, 0));
++	      x = XVECEXP (x, 0, 0);
++	      if (SYMBOL_REF_P (x) && (!SYMBOL_REF_LOCAL_P (x)))
++		{
++		  fputs ("@GOT", fp);
++		}
++	      else
++		{
++		  bool is_readonly;
++
++		  if (xtensa_is_segment_info_known (x, &is_readonly)
++		      && !is_readonly)
++		    fputs ("@GOTOFF", fp);
++		  else
++		    fputs ("@GOT", fp);
++		}
++	      return true;
++	    }
++	  break;
++	case UNSPEC_GOT_FUNCDESC:
++	  if (flag_pic)
++	    {
++	      output_addr_const (fp, XVECEXP (x, 0, 0));
++	      x = XVECEXP (x, 0, 0);
++	      if (SYMBOL_REF_LOCAL_P (x))
++		fputs ("@GOTOFFFUNCDESC", fp);
++	      else
++		fputs ("@GOTFUNCDESC", fp);
++	      return true;
++	    }
++	  break;
++	case UNSPEC_GOTOFF_FUNCDESC:
++	  if (flag_pic)
++	    {
++	      output_addr_const (fp, XVECEXP (x, 0, 0));
++	      fputs ("@GOTOFFFUNCDESC", fp);
++	      return true;
++	    }
++	  break;
++	case UNSPEC_SECREL:
++	  if (flag_pic)
++	    {
++	      output_addr_const (fp, XVECEXP (x, 0, 0));
++	      fputs ("@SECREL", fp);
++	      return true;
++	    }
++	  break;
+ 	default:
+ 	  break;
+ 	}
+@@ -4847,6 +5197,10 @@ xtensa_asm_trampoline_template (FILE *stream)
+     }
+   else
+     {
++      if (TARGET_FDPIC)
++	fprintf (stream, "%s0\n%s0\n",
++		 integer_asm_op (4, TRUE),
++		 integer_asm_op (4, TRUE));
+       if (use_call0)
+ 	{
+ 	  /* Save the return address.  */
+@@ -4857,7 +5211,7 @@ xtensa_asm_trampoline_template (FILE *stream)
+ 	     the constants without relying on L32R.  */
+ 	  fprintf (stream, "\tcall0\t.Lskipconsts\n");
+ 	}
+-      else
++      else if (!TARGET_FDPIC)
+ 	fprintf (stream, "\tj\t.Lskipconsts\n");
+ 
+       fprintf (stream, "\t.align\t4\n");
+@@ -4878,13 +5232,18 @@ xtensa_asm_trampoline_template (FILE *stream)
+ 	  fprintf (stream, "\tl32r\ta8, .Lchainval\n");
+ 	  fprintf (stream, "\tl32r\ta9, .Lfnaddr\n");
+ 	}
++      if (TARGET_FDPIC)
++	{
++	  fprintf (stream, "\tl32i\ta11, a9, 4\n");
++	  fprintf (stream, "\tl32i\ta9, a9, 0\n");
++	}
+       fprintf (stream, "\tjx\ta9\n");
+ 
+       /* Pad size to a multiple of TRAMPOLINE_ALIGNMENT.  */
+       if (use_call0)
+ 	fprintf (stream, "\t.byte\t0\n");
+       else
+-	fprintf (stream, "\tnop\n");
++	fprintf (stream, "\t.byte\t%s\n", TARGET_FDPIC ? "0" : "0, 0, 0");
+     }
+   fprintf (stream, "\t.end no-transform\n");
+ }
+@@ -4897,6 +5256,9 @@ xtensa_trampoline_init (rtx m_tramp, tree fndecl, rtx chain)
+   int chain_off;
+   int func_off;
+ 
++  emit_block_move (m_tramp, assemble_trampoline_template (),
++		   GEN_INT (TRAMPOLINE_SIZE), BLOCK_OP_NORMAL);
++
+   if (TARGET_WINDOWED_ABI)
+     {
+       chain_off = use_call0 ? 12 : 8;
+@@ -4908,8 +5270,18 @@ xtensa_trampoline_init (rtx m_tramp, tree fndecl, rtx chain)
+       func_off = use_call0 ? 12 : 8;
+     }
+ 
+-  emit_block_move (m_tramp, assemble_trampoline_template (),
+-		   GEN_INT (TRAMPOLINE_SIZE), BLOCK_OP_NORMAL);
++  if (TARGET_FDPIC)
++    {
++      rtx a = force_reg (Pmode, plus_constant (Pmode, XEXP (m_tramp, 0),
++					       use_call0 ? 8 : 16));
++
++      emit_move_insn (adjust_address (m_tramp, SImode, 0), a);
++      emit_move_insn (adjust_address (m_tramp, SImode, 4),
++		      get_hard_reg_initial_val (Pmode, FDPIC_REG));
++
++      chain_off = use_call0 ? 16 : 8;
++      func_off = use_call0 ? 20 : 12;
++    }
+ 
+   emit_move_insn (adjust_address (m_tramp, SImode, chain_off), chain);
+   emit_move_insn (adjust_address (m_tramp, SImode, func_off), func);
+@@ -5190,6 +5562,9 @@ xtensa_conditional_register_usage (void)
+      the return address has been saved.  */
+   if (!TARGET_WINDOWED_ABI)
+     fixed_regs[A0_REG] = 0;
++
++  if (flag_pic && TARGET_FDPIC)
++    fixed_regs[PIC_OFFSET_TABLE_REGNUM] = 1;
+ }
+ 
+ /* Map hard register number to register class */
+diff --git a/gcc/config/xtensa/xtensa.h b/gcc/config/xtensa/xtensa.h
+index 9591b3d4b..a4d6360d2 100644
+--- a/gcc/config/xtensa/xtensa.h
++++ b/gcc/config/xtensa/xtensa.h
+@@ -76,6 +76,8 @@ along with GCC; see the file COPYING3.  If not see
+     builtin_assert ("machine=xtensa");					\
+     builtin_define ("__xtensa__");					\
+     builtin_define ("__XTENSA__");					\
++    if (TARGET_FDPIC)							\
++      builtin_define ("__FDPIC__");					\
+     builtin_define (TARGET_WINDOWED_ABI ?				\
+ 		    "__XTENSA_WINDOWED_ABI__" : "__XTENSA_CALL0_ABI__");\
+     builtin_define (TARGET_BIG_ENDIAN ? "__XTENSA_EB__" : "__XTENSA_EL__"); \
+@@ -526,11 +528,12 @@ typedef struct xtensa_args
+ 
+ /* Size in bytes of the trampoline, as an integer.  Make sure this is
+    a multiple of TRAMPOLINE_ALIGNMENT to avoid -Wpadded warnings.  */
+-#define TRAMPOLINE_SIZE (TARGET_WINDOWED_ABI ? \
+-			 (TARGET_CONST16 || TARGET_ABSOLUTE_LITERALS ? \
+-			  60 : 52) : \
+-			 (TARGET_CONST16 || TARGET_ABSOLUTE_LITERALS ? \
+-			  32 : 24))
++#define TRAMPOLINE_SIZE (TARGET_WINDOWED_ABI \
++			 ? (TARGET_CONST16 || TARGET_ABSOLUTE_LITERALS ? \
++			    60 : 52) \
++			 : (TARGET_CONST16 || TARGET_ABSOLUTE_LITERALS \
++			    ? (TARGET_FDPIC ? 48 : 32) \
++			    : (TARGET_FDPIC ? 32 : 24)))
+ 
+ /* Alignment required for trampolines, in bits.  */
+ #define TRAMPOLINE_ALIGNMENT 32
+@@ -606,14 +609,15 @@ typedef struct xtensa_args
+     || GET_CODE (X) == CONST_INT || GET_CODE (X) == HIGH		\
+     || (GET_CODE (X) == CONST)))
+ 
++#define PIC_OFFSET_TABLE_REGNUM 11
++
++#define PIC_OFFSET_TABLE_REG_CALL_CLOBBERED 1
++
+ /* A C expression that is nonzero if X is a legitimate immediate
+    operand on the target machine when generating position independent
+    code.  */
+ #define LEGITIMATE_PIC_OPERAND_P(X)					\
+-  ((GET_CODE (X) != SYMBOL_REF						\
+-    || (SYMBOL_REF_LOCAL_P (X) && !SYMBOL_REF_EXTERNAL_P (X)))		\
+-   && GET_CODE (X) != LABEL_REF						\
+-   && GET_CODE (X) != CONST)
++  xtensa_legitimate_pic_operand_p (X)
+ 
+ /* Specify the machine mode that this machine uses
+    for the index in the tablejump instruction.  */
+@@ -747,10 +751,13 @@ typedef struct xtensa_args
+ 			       : DWARF_ALT_FRAME_RETURN_COLUMN + 1)
+ #define EH_RETURN_DATA_REGNO(N) ((N) < 2 ? (N) + 2 : INVALID_REGNUM)
+ #define ASM_PREFERRED_EH_DATA_FORMAT(CODE, GLOBAL)			\
+-  (flag_pic								\
+-   ? (((GLOBAL) ? DW_EH_PE_indirect : 0)				\
+-      | DW_EH_PE_pcrel | DW_EH_PE_sdata4)				\
+-   : DW_EH_PE_absptr)
++  (TARGET_FDPIC								\
++   ? ((GLOBAL) ? DW_EH_PE_indirect | DW_EH_PE_datarel : DW_EH_PE_pcrel)	\
++     | ((CODE) ? 0 : DW_EH_PE_sdata4)					\
++   : (flag_pic								\
++      ? (((GLOBAL) ? DW_EH_PE_indirect : 0)				\
++	 | DW_EH_PE_pcrel | DW_EH_PE_sdata4)				\
++      : DW_EH_PE_absptr))
+ 
+ #define EH_RETURN_STACKADJ_RTX gen_rtx_REG (Pmode, GP_REG_FIRST + 10)
+ 
+@@ -762,11 +769,49 @@ typedef struct xtensa_args
+     fputs ("@pcrel", FILE);						\
+   } while (0)
+ 
++/* Handle special EH pointer encodings.  Absolute, pc-relative, and
++   indirect are handled automatically.  */
++#define ASM_MAYBE_OUTPUT_ENCODED_ADDR_RTX(FILE, ENCODING, SIZE, ADDR, DONE) \
++  do { \
++    if (((ENCODING) & 0xf) != DW_EH_PE_sdata4 \
++	&& ((ENCODING) & 0xf) != DW_EH_PE_sdata8) \
++      { \
++	gcc_assert (GET_CODE (ADDR) == SYMBOL_REF); \
++	SYMBOL_REF_FLAGS (ADDR) |= SYMBOL_FLAG_FUNCTION; \
++	if (0) goto DONE; \
++      } \
++    if (TARGET_FDPIC \
++	&& ((ENCODING) & 0xf0) == (DW_EH_PE_indirect | DW_EH_PE_datarel)) \
++      { \
++	fputs ("\t.4byte ", FILE); \
++	output_addr_const (FILE, ADDR); \
++	if (GET_CODE (ADDR) == SYMBOL_REF && SYMBOL_REF_FUNCTION_P (ADDR)) \
++	  fputs ("@GOTFUNCDESC", FILE); \
++	else \
++	  fputs ("@GOT", FILE); \
++	goto DONE; \
++      } \
++  } while (0)
++
+ /* Xtensa constant pool breaks the devices in crtstuff.c to control
+    section in where code resides.  We have to write it as asm code.  Use
+    a MOVI and let the assembler relax it -- for the .init and .fini
+    sections, the assembler knows to put the literal in the right
+    place.  */
++#ifdef __FDPIC__
++#if defined(__XTENSA_WINDOWED_ABI__)
++#error Unsupported ABI
++#elif defined(__XTENSA_CALL0_ABI__)
++#define CRT_CALL_STATIC_FUNCTION(SECTION_OP, FUNC) \
++    asm (SECTION_OP "\n\
++	movi\ta0, " USER_LABEL_PREFIX #FUNC "@GOTOFFFUNCDESC\n\
++	add\ta0, a0, a12\n\
++	l32i\ta0, a0, 0\n\
++	mov\ta11, a12\n\
++	callx0\ta0\n" \
++	TEXT_SECTION_ASM_OP);
++#endif
++#else
+ #if defined(__XTENSA_WINDOWED_ABI__)
+ #define CRT_CALL_STATIC_FUNCTION(SECTION_OP, FUNC) \
+     asm (SECTION_OP "\n\
+@@ -780,3 +825,4 @@ typedef struct xtensa_args
+ 	callx0\ta0\n" \
+ 	TEXT_SECTION_ASM_OP);
+ #endif
++#endif
+diff --git a/gcc/config/xtensa/xtensa.md b/gcc/config/xtensa/xtensa.md
+index fbe40ec67..03cdc1226 100644
+--- a/gcc/config/xtensa/xtensa.md
++++ b/gcc/config/xtensa/xtensa.md
+@@ -25,6 +25,7 @@
+   (A7_REG		7)
+   (A8_REG		8)
+   (A9_REG		9)
++  (FDPIC_REG		11)
+ ])
+ 
+ (define_c_enum "unspec" [
+@@ -32,7 +33,13 @@
+   UNSPEC_PLT
+   UNSPEC_RET_ADDR
+   UNSPEC_TPOFF
++  UNSPEC_GOTTPOFF
+   UNSPEC_DTPOFF
++  UNSPEC_TLS_DESCRIPTOR
++  UNSPEC_TLS_FUNCDESC
++  UNSPEC_TLS_GOT
++  UNSPEC_TLS_TPOFF_PTR
++  UNSPEC_TLS_TPOFF
+   UNSPEC_TLS_FUNC
+   UNSPEC_TLS_ARG
+   UNSPEC_TLS_CALL
+@@ -41,6 +48,11 @@
+   UNSPEC_LSETUP_START
+   UNSPEC_LSETUP_END
+   UNSPEC_FRAME_BLOCKAGE
++  UNSPEC_GOT
++  UNSPEC_GOT_FUNCDESC
++  UNSPEC_GOTOFF_FUNCDESC
++  UNSPEC_SECREL
++  UNSPEC_GOT_SECBASE
+ ])
+ 
+ (define_c_enum "unspecv" [
+@@ -1308,6 +1320,16 @@
+    (set_attr "mode"	"SI")
+    (set_attr "length"	"2,2,2,3,3,2,2,2,3,3,3,3,6,3,3,3")])
+ 
++(define_insn "load_gotsecbase"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++	(unspec:SI [(match_operand:SI 1 "register_operand" "r")
++		    (match_operand:SI 2 "" "")] UNSPEC_GOT_SECBASE))]
++  ""
++  ".reloc\t., R_XTENSA_GOTSECBASE, %2\;l32i\t%0, %1, 0"
++  [(set_attr "type"	"load")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
+ (define_split
+   [(set (match_operand:SHI 0 "register_operand")
+ 	(match_operand:SHI 1 "const_int_operand"))]
+@@ -2617,12 +2639,32 @@
+   ""
+   "")
+ 
++(define_expand "sym_GOT"
++  [(const (unspec [(match_operand:SI 0 "" "")] UNSPEC_GOT))]
++  ""
++  "")
++
++(define_expand "sym_GOT_FUNCDESC"
++  [(const (unspec [(match_operand:SI 0 "" "")] UNSPEC_GOT_FUNCDESC))]
++  ""
++  "")
++
++(define_expand "sym_GOTOFF_FUNCDESC"
++  [(const (unspec [(match_operand:SI 0 "" "")] UNSPEC_GOTOFF_FUNCDESC))]
++  ""
++  "")
++
++(define_expand "sym_SECREL"
++  [(const (unspec [(match_operand:SI 0 "" "")] UNSPEC_SECREL))]
++  ""
++  "")
++
+ (define_expand "call"
+   [(call (match_operand 0 "memory_operand" "")
+ 	 (match_operand 1 "" ""))]
+   ""
+ {
+-  xtensa_expand_call (0, operands);
++  xtensa_expand_call (0, operands, false);
+   DONE;
+ })
+ 
+@@ -2643,7 +2685,7 @@
+ 	      (match_operand 2 "" "")))]
+   ""
+ {
+-  xtensa_expand_call (1, operands);
++  xtensa_expand_call (1, operands, false);
+   DONE;
+ })
+ 
+@@ -2664,7 +2706,7 @@
+ 	 (match_operand 1 "" ""))]
+   "!TARGET_WINDOWED_ABI"
+ {
+-  xtensa_expand_call (0, operands);
++  xtensa_expand_call (0, operands, true);
+   DONE;
+ })
+ 
+@@ -2685,7 +2727,7 @@
+ 	      (match_operand 2 "" "")))]
+   "!TARGET_WINDOWED_ABI"
+ {
+-  xtensa_expand_call (1, operands);
++  xtensa_expand_call (1, operands, true);
+   DONE;
+ })
+ 
+@@ -2973,6 +3015,11 @@
+   ""
+   "")
+ 
++(define_expand "sym_GOTTPOFF"
++  [(const (unspec [(match_operand:SI 0 "" "")] UNSPEC_GOTTPOFF))]
++  ""
++  "")
++
+ (define_expand "sym_DTPOFF"
+   [(const (unspec [(match_operand:SI 0 "" "")] UNSPEC_DTPOFF))]
+   ""
+@@ -3011,7 +3058,12 @@
+ 	(unspec:SI [(match_operand:SI 1 "tls_symbol_operand" "")]
+ 		   UNSPEC_TLS_ARG))]
+   "TARGET_THREADPTR && HAVE_AS_TLS"
+-  "movi\t%0, %1@TLSARG"
++{
++  if (TARGET_FDPIC)
++    return "movi\t%0, %1@GOTTLSDESC";
++  else
++    return "movi\t%0, %1@TLSARG";
++}
+   [(set_attr "type"	"load")
+    (set_attr "mode"	"SI")
+    (set_attr "length"	"3")])
+@@ -3033,6 +3085,74 @@
+    (set_attr "mode"	"none")
+    (set_attr "length"	"3")])
+ 
++(define_insn "tlsgd_add"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++        (plus:SI (match_operand:SI 1 "register_operand" "r")
++		 (unspec:SI [(match_operand:SI 2 "register_operand" "r")
++			     (match_operand:SI 3 "tls_symbol_operand" "")]
++			     UNSPEC_TLS_DESCRIPTOR)))]
++  "TARGET_THREADPTR && HAVE_AS_TLS"
++  ".reloc\t., R_XTENSA_TLS_ARG, %3\;add\t%0, %1, %2"
++  [(set_attr "type"	"arith")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
++(define_insn "tlsgd_ld_funcdesc"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++	(mem:SI (unspec:SI [(match_operand:SI 1 "register_operand" "r")
++			    (match_operand:SI 2 "tls_symbol_operand" "")]
++			    UNSPEC_TLS_FUNCDESC)))]
++  "TARGET_THREADPTR && HAVE_AS_TLS"
++  ".reloc\t., R_XTENSA_TLS_FUNCDESC, %2\;l32i\t%0, %1, 0"
++  [(set_attr "type"	"load")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
++(define_insn "tlsgd_ld_got"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++	(mem:SI (unspec:SI [(match_operand:SI 1 "register_operand" "r")
++			    (match_operand:SI 2 "tls_symbol_operand" "")]
++			    UNSPEC_TLS_GOT)))]
++  "TARGET_THREADPTR && HAVE_AS_TLS"
++  ".reloc\t., R_XTENSA_TLS_GOT, %2\;l32i\t%0, %1, 4"
++  [(set_attr "type"	"load")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
++(define_insn "tlsgd_ld_func"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++	(mem:SI (unspec:SI [(match_operand:SI 1 "register_operand" "r")
++			    (match_operand:SI 2 "tls_symbol_operand" "")]
++			    UNSPEC_TLS_FUNC)))]
++  "TARGET_THREADPTR && HAVE_AS_TLS"
++  ".reloc\t., R_XTENSA_TLS_FUNC, %2\;_l32i\t%0, %1, 0"
++  [(set_attr "type"	"load")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
++(define_insn "tlsie_add"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++        (plus:SI (match_operand:SI 1 "register_operand" "r")
++		 (unspec:SI [(match_operand:SI 2 "register_operand" "r")
++			     (match_operand:SI 3 "tls_symbol_operand" "")]
++			     UNSPEC_TLS_TPOFF_PTR)))]
++  "TARGET_THREADPTR && HAVE_AS_TLS"
++  ".reloc\t., R_XTENSA_TLS_TPOFF_PTR, %3\;add\t%0, %1, %2"
++  [(set_attr "type"	"arith")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
++(define_insn "tlsie_ld_tpoff"
++  [(set (match_operand:SI 0 "register_operand" "=a")
++	(mem:SI (unspec:SI [(match_operand:SI 1 "register_operand" "r")
++			    (match_operand:SI 2 "tls_symbol_operand" "")]
++			    UNSPEC_TLS_TPOFF)))]
++  "TARGET_THREADPTR && HAVE_AS_TLS"
++  ".reloc\t., R_XTENSA_TLS_TPOFF_LOAD, %2\;l32i\t%0, %1, 0"
++  [(set_attr "type"	"load")
++   (set_attr "mode"	"SI")
++   (set_attr "length"	"3")])
++
+ 
+ ;; Instructions for the Xtensa "boolean" option.
+ 
+diff --git a/gcc/config/xtensa/xtensa.opt b/gcc/config/xtensa/xtensa.opt
+index b653e99d1..52483fe68 100644
+--- a/gcc/config/xtensa/xtensa.opt
++++ b/gcc/config/xtensa/xtensa.opt
+@@ -71,3 +71,7 @@ Use windowed registers ABI.
+ mstrict-align
+ Target Var(xtensa_strict_alignment) Init(XTENSA_STRICT_ALIGNMENT_UNDEFINED)
+ Do not use unaligned memory references.
++
++mfdpic
++Target Mask(FDPIC)
++Generate FDPIC code.
+diff --git a/libgcc/config.host b/libgcc/config.host
+index ee10e99b0..03904d9af 100644
+--- a/libgcc/config.host
++++ b/libgcc/config.host
+@@ -1555,8 +1555,16 @@ xtensa*-*-elf*)
+ 	extra_parts="$extra_parts crti.o crtn.o"
+ 	;;
+ xtensa*-*-linux*)
+-	tmake_file="$tmake_file xtensa/t-xtensa xtensa/t-linux t-slibgcc-libgcc"
++	case ${host} in
++	xtensa*-*-muslfdpic)
++		tmake_file="$tmake_file xtensa/t-xtensa xtensa/t-linux xtensa/t-muslfdpic t-slibgcc-libgcc"
++		;;
++	*)
++		tmake_file="$tmake_file xtensa/t-xtensa xtensa/t-linux t-slibgcc-libgcc"
++		;;
++	esac
+ 	md_unwind_header=xtensa/linux-unwind.h
++	tm_file="$tm_file xtensa/elf-lib.h"
+ 	;;
+ xtensa*-*-uclinux*)
+ 	tmake_file="$tmake_file xtensa/t-xtensa xtensa/t-linux t-slibgcc-libgcc"
+diff --git a/libgcc/config/xtensa/elf-lib.h b/libgcc/config/xtensa/elf-lib.h
+new file mode 100644
+index 000000000..53760fad7
+--- /dev/null
++++ b/libgcc/config/xtensa/elf-lib.h
+@@ -0,0 +1,26 @@
++/* Target macros for the Xtensa port of GCC.
++   Copyright (C) 2023 Free Software Foundation, Inc.
++
++GCC is free software; you can redistribute it and/or modify it under
++the terms of the GNU General Public License as published by the Free
++Software Foundation; either version 3, or (at your option) any later
++version.
++
++GCC is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or
++FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
++for more details.
++
++Under Section 7 of GPL version 3, you are granted additional
++permissions described in the GCC Runtime Library Exception, version
++3.1, as published by the Free Software Foundation.
++
++You should have received a copy of the GNU General Public License and
++a copy of the GCC Runtime Library Exception along with this program;
++see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
++<http://www.gnu.org/licenses/>.  */
++
++#ifdef __FDPIC__
++#define CRT_GET_RFIB_DATA(dbase) \
++  ({ extern void *_GLOBAL_OFFSET_TABLE_; (dbase) = &_GLOBAL_OFFSET_TABLE_; })
++#endif
+diff --git a/libgcc/config/xtensa/t-muslfdpic b/libgcc/config/xtensa/t-muslfdpic
+new file mode 100644
+index 000000000..0870265a0
+--- /dev/null
++++ b/libgcc/config/xtensa/t-muslfdpic
+@@ -0,0 +1,6 @@
++# Use unwind-dw2-fde as there's no elf-fdpic.h in musl
++
++LIB2ADDEH_XTENSA_UNWIND_DW2_FDE = $(srcdir)/unwind-dw2-fde.c
++
++LIB2ADDEH = $(srcdir)/unwind-dw2.c $(srcdir)/unwind-dw2-fde.c \
++  $(srcdir)/unwind-sjlj.c $(srcdir)/unwind-c.c
+diff --git a/libgcc/unwind-dw2-fde-dip.c b/libgcc/unwind-dw2-fde-dip.c
+index 57d0c8812..52673910c 100644
+--- a/libgcc/unwind-dw2-fde-dip.c
++++ b/libgcc/unwind-dw2-fde-dip.c
+@@ -143,7 +143,8 @@ static struct frame_hdr_cache_element
+ {
+   _Unwind_Ptr pc_low;
+   _Unwind_Ptr pc_high;
+-#if defined __FRV_FDPIC__ || defined __BFIN_FDPIC__
++#if defined __FRV_FDPIC__ || defined __BFIN_FDPIC__ \
++  || (defined __XTENSA__ && defined __FDPIC__)
+   struct elf32_fdpic_loadaddr load_base;
+ #else
+   _Unwind_Ptr load_base;
+@@ -191,7 +192,8 @@ _Unwind_IteratePhdrCallback (struct dl_phdr_info *info, size_t size, void *ptr)
+   struct unw_eh_callback_data *data = (struct unw_eh_callback_data *) ptr;
+   const ElfW(Phdr) *phdr, *p_eh_frame_hdr, *p_dynamic;
+   long n, match;
+-#if defined __FRV_FDPIC__ || defined __BFIN_FDPIC__
++#if defined __FRV_FDPIC__ || defined __BFIN_FDPIC__ \
++  || (defined __XTENSA__ && defined __FDPIC__)
+   struct elf32_fdpic_loadaddr load_base;
+ #else
+   _Unwind_Ptr load_base;
+@@ -369,7 +371,8 @@ _Unwind_IteratePhdrCallback (struct dl_phdr_info *info, size_t size, void *ptr)
+ 	    break;
+ 	  }
+     }
+-# elif (defined __FRV_FDPIC__ || defined __BFIN_FDPIC__) && defined __linux__
++# elif (defined __FRV_FDPIC__ || defined __BFIN_FDPIC__ \
++	|| (defined __XTENSA__ && defined __FDPIC__)) && defined __linux__
+   data->dbase = load_base.got_value;
+ # else
+ #  error What is DW_EH_PE_datarel base on this platform?
+-- 
+2.43.0
+

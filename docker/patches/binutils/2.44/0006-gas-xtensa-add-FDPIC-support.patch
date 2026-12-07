@@ -1,0 +1,375 @@
+From 078abad3ef2b0ca90d3e77883935088cfb625ea6 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Wed, 4 Jan 2023 15:35:43 -0800
+Subject: [PATCH 06/11] gas: xtensa: add FDPIC support
+
+TODO:
+- GOTSECBASE could be done more elegantly as an immediate for the l32i,
+  maybe later?
+---
+ gas/config/tc-xtensa.c               | 103 +++++++++++++++++++++++++--
+ gas/configure.tgt                    |   1 +
+ gas/testsuite/gas/xtensa/fdpic-tls.d |  13 ++++
+ gas/testsuite/gas/xtensa/fdpic-tls.s |   8 +++
+ gas/testsuite/gas/xtensa/fdpic.d     |  29 ++++++++
+ gas/testsuite/gas/xtensa/fdpic.s     |  63 ++++++++++++++++
+ 6 files changed, 211 insertions(+), 6 deletions(-)
+ create mode 100644 gas/testsuite/gas/xtensa/fdpic-tls.d
+ create mode 100644 gas/testsuite/gas/xtensa/fdpic-tls.s
+ create mode 100644 gas/testsuite/gas/xtensa/fdpic.d
+ create mode 100644 gas/testsuite/gas/xtensa/fdpic.s
+
+diff --git a/gas/config/tc-xtensa.c b/gas/config/tc-xtensa.c
+index 25599f8e..382c094d 100644
+--- a/gas/config/tc-xtensa.c
++++ b/gas/config/tc-xtensa.c
+@@ -37,6 +37,13 @@
+ #define int32 signed int
+ #endif
+ 
++#ifdef OBJ_FDPIC_ELF
++#define DEFAULT_FDPIC true
++#else
++#define DEFAULT_FDPIC false
++#endif
++
++
+ /* Notes:
+ 
+    Naming conventions (used somewhat inconsistently):
+@@ -351,6 +358,14 @@ op_placement_info_table op_placement_table;
+ #define O_tlscall	O_md7	/* TLS_CALL relocation */
+ #define O_tpoff		O_md8	/* TPOFF relocation */
+ #define O_dtpoff	O_md9	/* DTPOFF relocation */
++#define O_got		O_md10	/* GOT relocation */
++#define O_gotoff	O_md11	/* GOTOFF relocation */
++#define O_gotfuncdesc		O_md12	/* GOTFUNCDESC relocation */
++#define O_gotofffuncdesc	O_md13	/* GOTOFFFUNCDESC relocation */
++#define O_funcdesc		O_md14	/* FUNCDESC relocation */
++#define O_gottpoff	O_md15	/* GOTTPOFF relocation */
++#define O_gottlsdesc	O_md16	/* GOTTLSDESC relocation */
++#define O_secrel	O_md17	/* SECREL relocation */
+ 
+ struct suffix_reloc_map
+ {
+@@ -373,6 +388,14 @@ static struct suffix_reloc_map suffix_relocs[] =
+   SUFFIX_MAP ("tlscall", BFD_RELOC_XTENSA_TLS_CALL,	O_tlscall),
+   SUFFIX_MAP ("tpoff",	BFD_RELOC_XTENSA_TLS_TPOFF,	O_tpoff),
+   SUFFIX_MAP ("dtpoff",	BFD_RELOC_XTENSA_TLS_DTPOFF,	O_dtpoff),
++  SUFFIX_MAP ("got",	BFD_RELOC_XTENSA_GOT,		O_got),
++  SUFFIX_MAP ("gotoff",	BFD_RELOC_XTENSA_GOTOFF,	O_gotoff),
++  SUFFIX_MAP ("gotfuncdesc",	BFD_RELOC_XTENSA_GOTFUNCDESC,		O_gotfuncdesc),
++  SUFFIX_MAP ("gotofffuncdesc", BFD_RELOC_XTENSA_GOTOFFFUNCDESC,	O_gotofffuncdesc),
++  SUFFIX_MAP ("funcdesc",	BFD_RELOC_XTENSA_FUNCDESC,		O_funcdesc),
++  SUFFIX_MAP ("gottpoff",	BFD_RELOC_XTENSA_TLS_GOTTPOFF,		O_gottpoff),
++  SUFFIX_MAP ("gottlsdesc",	BFD_RELOC_XTENSA_GOTTLSDESC,		O_gottlsdesc),
++  SUFFIX_MAP ("secrel",		BFD_RELOC_XTENSA_SECREL,		O_secrel),
+ };
+ 
+ 
+@@ -626,6 +649,7 @@ static bool workaround_close_loop_end = false;
+ static bool maybe_has_close_loop_end = false;
+ static bool enforce_three_byte_loop_align = false;
+ static bool opt_linkrelax = true;
++static bool xtensa_fdpic = DEFAULT_FDPIC;
+ 
+ /* When workaround_short_loops is TRUE, all loops with early exits must
+    have at least 3 instructions.  workaround_all_short_loops is a modifier
+@@ -733,6 +757,9 @@ enum
+ 
+   option_abi_windowed,
+   option_abi_call0,
++
++  option_fdpic,
++  option_no_fdpic,
+ };
+ 
+ const char md_shortopts[] = "";
+@@ -817,6 +844,9 @@ const struct option md_longopts[] =
+   { "abi-windowed", no_argument, NULL, option_abi_windowed },
+   { "abi-call0", no_argument, NULL, option_abi_call0 },
+ 
++  { "fdpic", no_argument, NULL, option_fdpic },
++  { "no-fdpic", no_argument, NULL, option_no_fdpic },
++
+   { NULL, no_argument, NULL, 0 }
+ };
+ 
+@@ -1052,6 +1082,14 @@ md_parse_option (int c, const char *arg)
+       elf32xtensa_abi = XTHAL_ABI_CALL0;
+       return 1;
+ 
++    case option_fdpic:
++      xtensa_fdpic = true;
++      return 1;
++
++    case option_no_fdpic:
++      xtensa_fdpic = false;
++      return 1;
++
+     default:
+       return 0;
+     }
+@@ -3312,6 +3350,14 @@ xg_valid_literal_expression (const expressionS *exp)
+     case O_uminus:
+     case O_subtract:
+     case O_pltrel:
++    case O_got:
++    case O_gotoff:
++    case O_gotfuncdesc:
++    case O_gotofffuncdesc:
++    case O_funcdesc:
++    case O_secrel:
++    case O_gottpoff:
++    case O_gottlsdesc:
+     case O_pcrel:
+     case O_tlsfunc:
+     case O_tlsarg:
+@@ -4244,6 +4290,14 @@ xg_assemble_literal (/* const */ TInsn *insn)
+       pcrel = true;
+       /* fall through */
+     case O_pltrel:
++    case O_got:
++    case O_gotoff:
++    case O_gotfuncdesc:
++    case O_gotofffuncdesc:
++    case O_funcdesc:
++    case O_secrel:
++    case O_gottpoff:
++    case O_gottlsdesc:
+     case O_tlsfunc:
+     case O_tlsarg:
+     case O_tpoff:
+@@ -5231,7 +5285,10 @@ xg_apply_fix_value (fixS *fixP, valueT val)
+ const char *
+ xtensa_target_format (void)
+ {
+-  return (target_big_endian ? "elf32-xtensa-be" : "elf32-xtensa-le");
++  if (xtensa_fdpic)
++    return (target_big_endian ? "elf32-xtensa-be-fdpic" : "elf32-xtensa-le-fdpic");
++  else
++    return (target_big_endian ? "elf32-xtensa-be" : "elf32-xtensa-le");
+ }
+ 
+ 
+@@ -5957,12 +6014,26 @@ xtensa_elf_section_change_hook (void)
+ bool
+ xtensa_fix_adjustable (fixS *fixP)
+ {
+-  /* We need the symbol name for the VTABLE entries.  */
+-  if (fixP->fx_r_type == BFD_RELOC_VTABLE_INHERIT
+-      || fixP->fx_r_type == BFD_RELOC_VTABLE_ENTRY)
+-    return 0;
++  switch (fixP->fx_r_type)
++    {
++      /* We need the symbol name for the VTABLE entries.  */
++    case BFD_RELOC_VTABLE_INHERIT:
++    case BFD_RELOC_VTABLE_ENTRY:
++      return false;
+ 
+-  return 1;
++      /* We need the symbol name for the FDPIC-specific relocations.  */
++    case BFD_RELOC_XTENSA_GOT:
++    case BFD_RELOC_XTENSA_GOTOFF:
++    case BFD_RELOC_XTENSA_GOTFUNCDESC:
++    case BFD_RELOC_XTENSA_GOTOFFFUNCDESC:
++    case BFD_RELOC_XTENSA_FUNCDESC:
++    case BFD_RELOC_XTENSA_TLS_GOTTPOFF:
++    case BFD_RELOC_XTENSA_GOTTLSDESC:
++      return false;
++
++    default:
++      return true;
++    }
+ }
+ 
+ 
+@@ -6054,9 +6125,21 @@ md_apply_fix (fixS *fixP, valueT *valP, segT seg)
+       fixP->fx_no_overflow = 0; /* Use the standard overflow check.  */
+       break;
+ 
++    case BFD_RELOC_XTENSA_GOT:
++    case BFD_RELOC_XTENSA_GOTOFF:
++    case BFD_RELOC_XTENSA_GOTFUNCDESC:
++    case BFD_RELOC_XTENSA_GOTOFFFUNCDESC:
++    case BFD_RELOC_XTENSA_FUNCDESC:
++    case BFD_RELOC_XTENSA_SECREL:
++      md_number_to_chars (fixpos, val, fixP->fx_size);
++      fixP->fx_no_overflow = 0; /* Use the standard overflow check.  */
++      break;
++
+     case BFD_RELOC_XTENSA_TLSDESC_FN:
+     case BFD_RELOC_XTENSA_TLSDESC_ARG:
++    case BFD_RELOC_XTENSA_GOTTLSDESC:
+     case BFD_RELOC_XTENSA_TLS_TPOFF:
++    case BFD_RELOC_XTENSA_TLS_GOTTPOFF:
+     case BFD_RELOC_XTENSA_TLS_DTPOFF:
+       S_SET_THREAD_LOCAL (fixP->fx_addsy);
+       md_number_to_chars (fixpos, 0, fixP->fx_size);
+@@ -7004,6 +7087,14 @@ emit_single_op (TInsn *orig_insn)
+       && !cur_vinsn.inside_bundle
+       && (orig_insn->tok[1].X_op == O_symbol
+ 	  || orig_insn->tok[1].X_op == O_pltrel
++	  || orig_insn->tok[1].X_op == O_got
++	  || orig_insn->tok[1].X_op == O_gotoff
++	  || orig_insn->tok[1].X_op == O_gotfuncdesc
++	  || orig_insn->tok[1].X_op == O_gotofffuncdesc
++	  || orig_insn->tok[1].X_op == O_funcdesc
++	  || orig_insn->tok[1].X_op == O_secrel
++	  || orig_insn->tok[1].X_op == O_gottpoff
++	  || orig_insn->tok[1].X_op == O_gottlsdesc
+ 	  || orig_insn->tok[1].X_op == O_tlsfunc
+ 	  || orig_insn->tok[1].X_op == O_tlsarg
+ 	  || orig_insn->tok[1].X_op == O_tpoff
+diff --git a/gas/configure.tgt b/gas/configure.tgt
+index 7c81bffa..68008970 100644
+--- a/gas/configure.tgt
++++ b/gas/configure.tgt
+@@ -429,6 +429,7 @@ case ${generic_target} in
+   
+   xgate-*-*)    			fmt=elf ;;
+ 
++  xtensa*-*-*fdpic)			fmt=fdpicelf ;;
+   xtensa*-*-*)				fmt=elf ;;
+ 
+   z80-*-coff)				fmt=coff ;;
+diff --git a/gas/testsuite/gas/xtensa/fdpic-tls.d b/gas/testsuite/gas/xtensa/fdpic-tls.d
+new file mode 100644
+index 00000000..b8dbac44
+--- /dev/null
++++ b/gas/testsuite/gas/xtensa/fdpic-tls.d
+@@ -0,0 +1,13 @@
++#as: --fdpic
++#objdump: -p -r -j .literal -j .text
++#source: fdpic-tls.s
++
++#...
++FDPIC ABI supplement
++#...
++.* R_XTENSA_GOTTLSDESC *v1
++.* R_XTENSA_TLS_GOTTPOFF *v2
++.* R_XTENSA_TLS_DTPOFF *v3
++.* R_XTENSA_TLS_TPOFF *v4
++#...
++.* R_XTENSA_TLS_CALL *v5
+diff --git a/gas/testsuite/gas/xtensa/fdpic-tls.s b/gas/testsuite/gas/xtensa/fdpic-tls.s
+new file mode 100644
+index 00000000..4a6ca295
+--- /dev/null
++++ b/gas/testsuite/gas/xtensa/fdpic-tls.s
+@@ -0,0 +1,8 @@
++	.text
++	movi	a2, v1@gottlsdesc
++	movi	a3, v2@gottpoff
++	movi	a4, v3@dtpoff
++	movi	a5, v4@tpoff
++	callx0.tls a6, v5@tlscall
++#	.reloc	., R_XTENSA_TLS_ARG, v6
++#	mov	a11, a2
+diff --git a/gas/testsuite/gas/xtensa/fdpic.d b/gas/testsuite/gas/xtensa/fdpic.d
+new file mode 100644
+index 00000000..fddfd0f0
+--- /dev/null
++++ b/gas/testsuite/gas/xtensa/fdpic.d
+@@ -0,0 +1,29 @@
++#as: --fdpic
++#objdump: -p -r -j .literal -j .data -j .text
++#source: fdpic.s
++
++#...
++FDPIC ABI supplement
++#...
++RELOCATION RECORDS FOR \[\.literal\]:
++#...
++.* R_XTENSA_GOT *v0
++.* R_XTENSA_GOTOFF *v1
++.* R_XTENSA_GOTFUNCDESC *v2
++.* R_XTENSA_GOTOFFFUNCDESC *v3
++.* R_XTENSA_SECREL *f0
++.* R_XTENSA_GOTOFFFUNCDESC *local0
++.* R_XTENSA_GOTOFFFUNCDESC *local1
++.* R_XTENSA_GOTOFFFUNCDESC *.L0
++.* R_XTENSA_GOTOFFFUNCDESC *.L1
++.* R_XTENSA_GOT *.L4\+0x00000001
++.* R_XTENSA_GOTOFF *.L4\+0x00000001
++#...
++RELOCATION RECORDS FOR \[\.text\]:
++#...
++.* R_XTENSA_GOTSECBASE *f0
++#...
++RELOCATION RECORDS FOR \[\.data\]:
++#...
++.* R_XTENSA_FUNCDESC *v4
++#...
+diff --git a/gas/testsuite/gas/xtensa/fdpic.s b/gas/testsuite/gas/xtensa/fdpic.s
+new file mode 100644
+index 00000000..f5b813c0
+--- /dev/null
++++ b/gas/testsuite/gas/xtensa/fdpic.s
+@@ -0,0 +1,63 @@
++	.text
++	.align	4
++	.globl	global0
++global0:
++	ret
++
++	.align	4
++	.globl	global1
++global1:
++	ret
++
++	.align	4
++local0:
++	ret
++
++	.align	4
++local1:
++	ret
++
++	.align	4
++.L0:
++	ret
++
++	.align	4
++.L1:
++	ret
++
++
++	.literal_position
++	.literal .LC0, v0@got
++	.literal .LC1, v1@gotoff
++	.literal .LC2, v2@gotfuncdesc
++	.literal .LC3, v3@gotofffuncdesc
++	.literal .LC4, f0@secrel
++
++	.literal .LC10, local0@gotofffuncdesc
++	.literal .LC11, local1@gotofffuncdesc
++	.literal .LC12, .L0@gotofffuncdesc
++	.literal .LC13, .L1@gotofffuncdesc
++
++	.literal .LC20, .L4@got + 1
++	.literal .LC21, .L4@gotoff + 1
++	.data
++.L4:
++	.word v4@funcdesc
++	.text
++	l32r	a2, .LC0
++	l32r	a2, .LC1
++	l32r	a2, .LC2
++	l32r	a2, .LC3
++	l32r	a6, .LC4
++	.reloc	., R_XTENSA_GOTSECBASE, f0
++	l32i	a7, a11, 0
++
++	.data
++	.globl	dv1
++	.word	0x12345678
++dv1:
++	.word	0
++	.word	dv2 + 4
++dv2:
++	.word	0
++	.word	dv1 + 4
+-- 
+2.43.0
+

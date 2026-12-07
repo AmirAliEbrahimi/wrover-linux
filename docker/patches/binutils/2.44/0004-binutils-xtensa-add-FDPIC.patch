@@ -1,0 +1,60 @@
+From 15e9d55f4fda347f07a605ce92d48a6751fc1f77 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Wed, 4 Jan 2023 15:23:27 -0800
+Subject: [PATCH 04/11] binutils: xtensa: add FDPIC
+
+---
+ bfd/elf32-xtensa.c   | 3 +++
+ binutils/readelf.c   | 9 +++++++++
+ include/elf/common.h | 1 +
+ 3 files changed, 13 insertions(+)
+
+diff --git a/bfd/elf32-xtensa.c b/bfd/elf32-xtensa.c
+index 51d69c5d..a913b0f9 100644
+--- a/bfd/elf32-xtensa.c
++++ b/bfd/elf32-xtensa.c
+@@ -3481,6 +3481,9 @@ elf_xtensa_print_private_bfd_data (bfd *abfd, void *farg)
+   fprintf (f, "Literal tables = %s\n",
+ 	   (e_flags & EF_XTENSA_XT_LIT) ? "true" : "false");
+ 
++  if (elf_elfheader (abfd)->e_ident[EI_OSABI] == ELFOSABI_XTENSA_FDPIC)
++    fprintf (f, "FDPIC ABI supplement\n");
++
+   return _bfd_elf_print_private_bfd_data (abfd, farg);
+ }
+ 
+diff --git a/binutils/readelf.c b/binutils/readelf.c
+index 70d0c533..8ef21e86 100644
+--- a/binutils/readelf.c
++++ b/binutils/readelf.c
+@@ -5292,6 +5292,15 @@ get_osabi_name (Filedata * filedata, unsigned int osabi)
+ 	      }
+ 	    break;
+ 
++	  case EM_XTENSA:
++	    switch (osabi)
++	      {
++	      case ELFOSABI_XTENSA_FDPIC:	return "XTENSA FDPIC";
++	      default:
++		break;
++	      }
++	    break;
++
+ 	  default:
+ 	    break;
+ 	  }
+diff --git a/include/elf/common.h b/include/elf/common.h
+index fd032d1e..fe314918 100644
+--- a/include/elf/common.h
++++ b/include/elf/common.h
+@@ -81,6 +81,7 @@
+ #define ELFOSABI_AMDGPU_HSA    64 /* AMD HSA Runtime */
+ #define ELFOSABI_C6000_LINUX   65 /* Linux TMS320C6000 */
+ #define ELFOSABI_AMDGPU_PAL    65 /* AMD PAL Runtime */
++#define ELFOSABI_XTENSA_FDPIC  65 /* Xtensa FDPIC */
+ #define ELFOSABI_ARM_FDPIC     65 /* ARM FDPIC */
+ #define ELFOSABI_AMDGPU_MESA3D 66 /* AMD Mesa3D Runtime */
+ #define ELFOSABI_ARM	       97 /* ARM */
+-- 
+2.43.0
+

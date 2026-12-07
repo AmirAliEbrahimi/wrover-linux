@@ -1,0 +1,82 @@
+From a1449be1d787385984c65fa831c1793d8c774537 Mon Sep 17 00:00:00 2001
+From: Max Filippov <jcmvbkbc@gmail.com>
+Date: Thu, 2 Feb 2023 23:14:26 -0800
+Subject: [PATCH 02/11] bfd: xtensa: extract local symbol storage
+ initialization into function
+
+---
+ bfd/elf32-xtensa.c | 51 ++++++++++++++++++++++++++--------------------
+ 1 file changed, 29 insertions(+), 22 deletions(-)
+
+diff --git a/bfd/elf32-xtensa.c b/bfd/elf32-xtensa.c
+index c177eba2..b4d1fa3d 100644
+--- a/bfd/elf32-xtensa.c
++++ b/bfd/elf32-xtensa.c
+@@ -1040,6 +1040,33 @@ elf_xtensa_in_literal_pool (property_table_entry *lit_table,
+ }
+ 
+ 
++static bool
++elf_xtensa_allocate_local_sym_info (bfd *abfd)
++{
++  if (elf_local_got_refcounts (abfd) == NULL)
++    {
++      bfd_size_type size = elf_tdata (abfd)->symtab_hdr.sh_info;
++      void *mem;
++
++      mem = bfd_zalloc (abfd, size * sizeof (bfd_signed_vma));
++      if (mem == NULL)
++	return false;
++      elf_local_got_refcounts (abfd) = (bfd_signed_vma *) mem;
++
++      mem = bfd_zalloc (abfd, size);
++      if (mem == NULL)
++	return false;
++      elf_xtensa_local_got_tls_type (abfd) = (char *) mem;
++
++      mem = bfd_zalloc (abfd, size * sizeof (bfd_signed_vma));
++      if (mem == NULL)
++	return false;
++      elf_xtensa_local_tlsfunc_refcounts (abfd)
++	= (bfd_signed_vma *) mem;
++    }
++  return true;
++}
++
+ /* Look through the relocs for a section during the first phase, and
+    calculate needed space in the dynamic reloc sections.  */
+ 
+@@ -1209,28 +1236,8 @@ elf_xtensa_check_relocs (bfd *abfd,
+ 	}
+       else
+ 	{
+-	  /* Allocate storage the first time.  */
+-	  if (elf_local_got_refcounts (abfd) == NULL)
+-	    {
+-	      bfd_size_type size = symtab_hdr->sh_info;
+-	      void *mem;
+-
+-	      mem = bfd_zalloc (abfd, size * sizeof (bfd_signed_vma));
+-	      if (mem == NULL)
+-		return false;
+-	      elf_local_got_refcounts (abfd) = (bfd_signed_vma *) mem;
+-
+-	      mem = bfd_zalloc (abfd, size);
+-	      if (mem == NULL)
+-		return false;
+-	      elf_xtensa_local_got_tls_type (abfd) = (char *) mem;
+-
+-	      mem = bfd_zalloc (abfd, size * sizeof (bfd_signed_vma));
+-	      if (mem == NULL)
+-		return false;
+-	      elf_xtensa_local_tlsfunc_refcounts (abfd)
+-		= (bfd_signed_vma *) mem;
+-	    }
++	  if (!elf_xtensa_allocate_local_sym_info (abfd))
++	    return false;
+ 
+ 	  /* This is a global offset table entry for a local symbol.  */
+ 	  if (is_got || is_plt)
+-- 
+2.43.0
+
