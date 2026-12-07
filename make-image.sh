@@ -14,6 +14,12 @@ WHAT=${1:-all}
 mkdir -p out
 [ -f src/linux/arch/xtensa/configs/esp32_wrover_e_defconfig ] || {
   echo "no patched kernel in src/linux: run ./fetch-sources.sh first"; exit 1; }
+# the loader step needs ESP-IDF: check now, not after an hour of Linux build
+if [ "$WHAT" = all ] || [ "$WHAT" = loader ]; then
+  command -v idf.py >/dev/null || {
+    echo "activate ESP-IDF first: . \$IDF_PATH/export.sh (or ./make-image.sh linux to build without it)"
+    exit 1; }
+fi
 
 if [ "$WHAT" = all ] || [ "$WHAT" = linux ]; then
   VOLS="-v esp32-xtools:/home/build/x-tools -v esp32-work:/home/build/work -v esp32-tarballs:/home/build/src
@@ -30,7 +36,6 @@ if [ "$WHAT" = all ] || [ "$WHAT" = linux ]; then
 fi
 
 if [ "$WHAT" = all ] || [ "$WHAT" = loader ]; then
-  command -v idf.py >/dev/null || { echo "activate ESP-IDF first: . \$IDF_PATH/export.sh"; exit 1; }
   B=$PWD/build/loader
   idf.py -C loader -B $B -DSDKCONFIG=$B/sdkconfig set-target esp32 >/dev/null
   idf.py -C loader -B $B -DSDKCONFIG=$B/sdkconfig build | grep -E "binary size|error" || true
